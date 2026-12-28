@@ -7,13 +7,14 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "dev": "tsx apps/api/src/main.ts",
+    "dev": "node --import tsx apps/api/src/main.ts",
     "build": "next build apps/web --webpack",
-    "start": "NODE_ENV=production tsx apps/api/src/main.ts",
+    "start": "NODE_ENV=production node --import tsx apps/api/src/main.ts",
     "test": "vitest run tests",
     "check": "tsc --noEmit && vitest run tests",
     "e2e": "playwright test",
-    "format": "prettier --write apps packages tests scripts"
+    "format": "prettier --write apps packages tests scripts",
+    "demo": "KRAB_DEMO=1 node --import tsx apps/api/src/main.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
@@ -57,6 +58,7 @@
     "vitest": "4.1.12",
     "prettier": "3.10.3",
     "esbuild": "0.28.2",
-    "turbo": "^2.5.6"
+    "turbo": "^2.5.6",
+    "jsdom": "30.0.1"
   }
 }

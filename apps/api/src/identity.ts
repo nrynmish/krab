@@ -116,6 +116,11 @@ export function identity(app: FastifyInstance, store: Store, config: Config) {
                 );
               p.files[0] = entry("main.tex", text);
             }
+            if (i < 5)
+              p.files[0] = entry(
+                "main.tex",
+                p.files[0].text + "\n% diagram " + i + "\n",
+              );
             s.projects.push(p);
           });
         }

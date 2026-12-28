@@ -1,0 +1,809 @@
+"use client";
+import {
+  useDeferredValue,
+  useEffect,
+  useState,
+  useRef,
+  type PointerEvent,
+} from "react";
+import {
+  FileCode,
+  FilePlus2,
+  FolderPlus,
+  Upload,
+  ChevronDown,
+  Folder,
+  Ellipsis,
+  X,
+  Play,
+  History,
+  Sparkles,
+  Users,
+  PanelLeft,
+  PanelRight,
+  Search,
+  Settings,
+  CloudCheck,
+  ArrowLeft,
+  Terminal,
+  Download,
+  File,
+  Copy,
+  FolderOpen,
+  BookOpen,
+  Monitor,
+  Link2,
+} from "lucide-react";
+import {
+  engines,
+  source,
+  type Engine,
+  type FileInfo,
+  type Client,
+  type Peer,
+  type Project,
+  type Action,
+} from "../../../packages/core/src/model";
+import {
+  api,
+  useUI,
+  notify,
+  Logo,
+  Form,
+  Modal,
+  Avatars,
+  CopyValue,
+} from "./ui";
+import { Editor, type Source, type Status } from "./editor";
+import Assistant from "./assistant";
+import Preview from "./preview";
+function resize(e: PointerEvent, side: "left" | "right") {
+  const container = e.currentTarget.parentElement!;
+  const bounds = container.getBoundingClientRect();
+  function move(e: globalThis.PointerEvent) {
+    const width =
+      side === "left"
+        ? Math.min(365, Math.max(145, e.clientX - bounds.left))
+        : Math.min(bounds.width * 0.6, Math.max(280, bounds.right - e.clientX));
+    container.style.setProperty("--" + side, width + "px");
+  }
+  document.addEventListener("pointermove", move);
+  document.addEventListener(
+    "pointerup",
+    () => document.removeEventListener("pointermove", move),
+    { once: true },
+  );
+}
+export default function Workspace({
+  id,
+  client,
+  back,
+}: {
+  id: string;
+  client: Client;
+  back: () => void;
+}) {
+  const [p, set] = useState<Project>(),
+    [failed, error] = useState(""),
+    [active, select] = useState(""),
+    [tabs, tab] = useState<string[]>([]),
+    [left, files] = useState(true),
+    [right, preview] = useState(true),
+    [ai, assist] = useState(false),
+    [panel, show] = useState(""),
+    [status, sync] = useState<Status>("Connecting"),
+    [peers, presence] = useState<Peer[]>([]),
+    [value, edit] = useState(""),
+    [revision, rev] = useState(0),
+    [target, focus] = useState<FileInfo>(),
+    [engine, choose] = useState<Engine>("pdflatex"),
+    [history, see] = useState(""),
+    [key, link] = useState(""),
+    [role, grant] = useState<"Viewer" | "Editor">("Editor"),
+    [version, restore] = useState(""),
+    [mobile, screen] = useState("source"),
+    [collapsed, fold] = useState<string[]>([]);
+  const editor = useRef<Source | null>(null),
+    upload = useRef<HTMLInputElement>(null),
+    request = useRef(0);
+  const file = p?.files.find((f) => f.id === active),
+    main = p?.files.find((f) => f.path === "main.tex");
+  const access = p?.members.find((m) => m.id === client.me.id)?.role,
+    owner = access === "Owner",
+    write = owner || access === "Editor";
+  const ready = status === "Saved" || status === "Read only";
+  const text = useDeferredValue(file === main ? value : main?.text || "");
+  const url = "projects/" + id;
+  function close() {
+    show("");
+    link("");
+  }
+  async function refresh() {
+    const ticket = ++request.current;
+    const data = await api<Project>(url);
+    if (request.current !== ticket) return;
+    set(data);
+    rev((n) => Math.max(n, data.revision));
+    if (!data.files.some((f) => f.id === active)) {
+      const next = data.files.find((f) => f.path === "main.tex")!;
+      select(next.id);
+      tab([next.id]);
+      edit(next.text || "");
+    }
+    return data;
+  }
+  useEffect(() => {
+    const load = () => refresh().catch((e) => error(e.message));
+    load();
+    const t = setInterval(load, 3500);
+    return () => {
+      clearInterval(t);
+      request.current++;
+    };
+  }, [id, active]);
+  async function act(a: Action) {
+    const result = await api(url, a);
+    const data = await refresh();
+    if (result.key) link(result.key);
+    return data;
+  }
+  function run(a: Action) {
+    act(a).catch(notify);
+  }
+  function open(f: FileInfo) {
+    if (f.id !== active && !ready)
+      return notify("Wait for changes to save first.");
+    if (f.kind === "asset") {
+      location.assign("/api/download/" + id + "/asset/" + f.id);
+      return;
+    }
+    if (f.kind === "folder") {
+      fold((prev) =>
+        prev.includes(f.path)
+          ? prev.filter((x) => x !== f.path)
+          : [...prev, f.path],
+      );
+      return;
+    }
+    if (f.id !== active) {
+      sync("Connecting");
+      select(f.id);
+      edit(f.text || "");
+      tab((t) => (t.includes(f.id) ? t : [...t, f.id]));
+    }
+    screen("source");
+  }
+  function compile() {
+    if (!write || !ready) return;
+    see("");
+    run({ op: "compile", engine });
+    show("builds");
+  }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key === "Enter" && !panel) {
+          e.preventDefault();
+          compile();
+        }
+        if (e.key === "s") {
+          e.preventDefault();
+          notify(status === "Saved" ? "All changes saved" : status);
+        }
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  if (failed)
+    return (
+      <div className="loading">
+        <p>{failed}</p>
+        <button className="primary" onClick={back}>
+          Back to projects
+        </button>
+      </div>
+    );
+  if (!p || !file || !main)
+    return <div className="loading">Opening project…</div>;
+  const current = p.builds.find(
+    (b) => b.status === "ready" && b.revision === revision,
+  );
+  const build = history
+    ? p.builds.find((b) => b.id === history)
+    : ready
+      ? current
+      : undefined;
+  const latest = p.builds[0];
+  const jobs = ["queued", "running"].includes(latest?.status);
+  const onFile = (name: string) => {
+    focus(undefined);
+    show(name);
+  };
+  const outline = [...value.matchAll(/\\(?:sub)?section\*?\{([^}]+)\}/g)];
+  const refs = p.files
+    .filter((f) => f.path.endsWith(".bib"))
+    .flatMap((f) =>
+      [...(f.text || "").matchAll(/@\w+\s*\{\s*([^,]+),/g)].map((m) => m[1]),
+    );
+  return (
+    <main className="workspace">
+      <header>
+        <button
+          className="home"
+          title="All projects"
+          onClick={() =>
+            ready ? back() : notify("Wait for synchronization before leaving.")
+          }
+        >
+          <Logo compact />
+          <ArrowLeft />
+        </button>
+        <span className="project-name">{p.name}</span>
+        <span className="sync">
+          <CloudCheck />
+          {status}
+        </span>
+        <div className="grow" />
+        <Avatars people={[client.me, ...peers]} />
+        <button title="Share" onClick={() => show("share")}>
+          <Users />
+          <span>Share</span>
+        </button>
+        <button title="Version history" onClick={() => show("versions")}>
+          <History />
+        </button>
+        <button
+          title="Settings"
+          onClick={() => useUI.setState({ settings: true })}
+        >
+          <Settings />
+        </button>
+        <button
+          title="AI assistant"
+          className={ai ? "active" : ""}
+          onClick={() => {
+            assist(!ai);
+            screen("source");
+          }}
+        >
+          <Sparkles />
+          <span>Assistant</span>
+        </button>
+        <div className="compile">
+          <button
+            className="primary"
+            disabled={!ready || !write}
+            onClick={compile}
+          >
+            <Play fill="currentColor" />
+            <span>Compile</span>
+          </button>
+          <label title="Compiler engine">
+            <ChevronDown />
+            <select
+              aria-label="Compiler engine"
+              value={engine}
+              onChange={(e) => choose(e.target.value as Engine)}
+            >
+              {engines.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </header>
+      <div className="mobile mode">
+        {["files", "source", "preview"].map((m) => (
+          <button
+            className={mobile === m ? "active" : ""}
+            key={m}
+            onClick={() => {
+              screen(m);
+              assist(false);
+              files(true);
+              preview(true);
+            }}
+          >
+            {m}
+          </button>
+        ))}
+      </div>
+      <div className={"panes " + mobile + "-visible " + (ai ? "ai-on" : "")}>
+        {left && (
+          <>
+            <aside className="tree">
+              <div className="bar row">
+                Files
+                <span className="grow" />
+                {write && (
+                  <>
+                    <button title="New file" onClick={() => onFile("file")}>
+                      <FilePlus2 />
+                    </button>
+                    <button title="New folder" onClick={() => onFile("folder")}>
+                      <FolderPlus />
+                    </button>
+                    <button
+                      title="Upload file"
+                      onClick={() => upload.current?.click()}
+                    >
+                      <Upload />
+                    </button>
+                    <input
+                      hidden
+                      type="file"
+                      ref={upload}
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!f) return;
+                        try {
+                          const kind = source.test(f.name) ? "source" : "asset";
+                          if (f.size > (kind === "source" ? 1000000 : 6000000))
+                            throw Error("File exceeds upload limit");
+                          const data =
+                            kind === "source"
+                              ? await f.text()
+                              : await new Promise<string>((resolve, reject) => {
+                                  const reader = new FileReader();
+                                  reader.onload = () =>
+                                    resolve(
+                                      String(reader.result).split(",")[1],
+                                    );
+                                  reader.onerror = reject;
+                                  reader.readAsDataURL(f);
+                                });
+                          await act({ op: "create", path: f.name, kind, data });
+                        } catch (e) {
+                          notify(e);
+                        }
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+              <div className="paths">
+                {[...p.files]
+                  .sort((a, b) => a.path.localeCompare(b.path))
+                  .filter(
+                    (f) => !collapsed.some((x) => f.path.startsWith(x + "/")),
+                  )
+                  .map((f) => (
+                    <div
+                      key={f.id}
+                      className={"row path " + (f === file ? "active" : "")}
+                      style={{ paddingLeft: f.path.split("/").length * 12 }}
+                    >
+                      <button onClick={() => open(f)}>
+                        {f.kind === "folder" ? (
+                          collapsed.includes(f.path) ? (
+                            <Folder />
+                          ) : (
+                            <FolderOpen />
+                          )
+                        ) : f.kind === "source" ? (
+                          <FileCode />
+                        ) : (
+                          <File />
+                        )}
+                        <span>{f.path.split("/").at(-1)}</span>
+                      </button>
+                      {f !== main && write && (
+                        <button
+                          title={"Actions for " + f.path}
+                          onClick={() => {
+                            focus(f);
+                            show("move");
+                          }}
+                        >
+                          <Ellipsis />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+              <div className="outline-list">
+                <div className="caption">Outline</div>
+                {outline.length ? (
+                  outline.map((m) => (
+                    <button
+                      key={m.index}
+                      onClick={() => {
+                        editor.current?.go(
+                          value.slice(0, m.index).split("\n").length,
+                        );
+                        screen("source");
+                      }}
+                    >
+                      {m[1]}
+                    </button>
+                  ))
+                ) : (
+                  <small>No sections</small>
+                )}
+              </div>
+              <button onClick={() => show("citations")}>
+                <BookOpen />
+                Citations
+              </button>
+              <a href={"/api/export/" + id}>
+                <Download />
+                Export project
+              </a>
+            </aside>
+            <div className="split" onPointerDown={(e) => resize(e, "left")} />
+          </>
+        )}
+        <section className="source">
+          <div className="bar row">
+            <button title="Toggle files" onClick={() => files(!left)}>
+              <PanelLeft />
+            </button>
+            <div className="tabs">
+              {tabs
+                .map((t) => p.files.find((f) => f.id === t))
+                .map(
+                  (f) =>
+                    f && (
+                      <span className={f === file ? "selected" : ""} key={f.id}>
+                        <button onClick={() => open(f)}>
+                          {f.path.split("/").at(-1)}
+                        </button>
+                        {tabs.length > 1 && (
+                          <button
+                            title="Close tab"
+                            disabled={!ready}
+                            onClick={() => {
+                              if (f === file)
+                                open(
+                                  p.files.find(
+                                    (x) => tabs.includes(x.id) && x !== file,
+                                  ) || main,
+                                );
+                              tab((prev) => prev.filter((x) => x !== f.id));
+                            }}
+                          >
+                            <X />
+                          </button>
+                        )}
+                      </span>
+                    ),
+                )}
+            </div>
+            <button
+              title="Find and replace"
+              onClick={() => editor.current?.search()}
+            >
+              <Search />
+            </button>
+            <button
+              title="Toggle preview"
+              onClick={() => {
+                preview(!right);
+                assist(false);
+              }}
+            >
+              <PanelRight />
+            </button>
+          </div>
+          <Editor
+            project={id}
+            file={file.id}
+            editor={editor}
+            onChange={edit}
+            onStatus={sync}
+            onPeers={presence}
+            onRevision={(n) => rev((r) => Math.max(r, n))}
+          />
+        </section>
+        {(right || ai) && (
+          <div className="split" onPointerDown={(e) => resize(e, "right")} />
+        )}
+        {ai ? (
+          <Assistant
+            key={file.id}
+            editor={editor}
+            file={file.id}
+            project={id}
+            revision={revision}
+            models={client.models}
+            ready={ready}
+            canEdit={write}
+            close={() => assist(false)}
+          />
+        ) : (
+          right && <Preview source={text} build={build} history={!!history} />
+        )}
+      </div>
+      <footer className="row">
+        <button title="Build history" onClick={() => show("builds")}>
+          <Terminal />
+          {jobs
+            ? latest.status
+            : latest
+              ? "Build " + latest.status
+              : "Builds"}{" "}
+          · {engine}
+        </button>
+        {history && <button onClick={() => see("")}>Return to current</button>}
+        <div className="grow" />
+        <span>r{revision}</span>
+        <span>{access}</span>
+        <span>{file.path}</span>
+      </footer>
+      {["file", "folder", "move"].includes(panel) && (
+        <Form
+          title={target ? "Rename or move" : "New " + panel}
+          initial={target?.path}
+          close={close}
+          save={async (path) => {
+            const data = await act(
+              target
+                ? { op: "move", id: target.id, path }
+                : {
+                    op: "create",
+                    kind: panel === "folder" ? "folder" : "source",
+                    path,
+                  },
+            );
+            const f = data?.files.find((f) => f.path === path);
+            if (f?.kind === "source") open(f);
+          }}
+        >
+          <small>
+            Use a path like sections/intro.tex inside an existing folder.
+          </small>
+          {target && (
+            <button type="button" onClick={() => show("remove")}>
+              Delete {target.kind}
+            </button>
+          )}
+        </Form>
+      )}
+      {panel === "remove" && target && (
+        <Form
+          title="Delete permanently?"
+          text={"Remove " + target.path + " and all its contents?"}
+          close={close}
+          label="Delete"
+          save={() => act({ op: "remove", id: target.id })}
+        />
+      )}
+      {panel === "share" && (
+        <Modal title="Share project" close={close}>
+          {p.members.map((m) => (
+            <div key={m.id} className="row">
+              <Avatars people={[m]} />
+              {m.name}
+              <div className="grow" />
+              {owner && m.role !== "Owner" ? (
+                <select
+                  value={m.role}
+                  onChange={(e) =>
+                    run({
+                      op: "member",
+                      id: m.id,
+                      role: e.target.value as "Viewer" | "Editor" | "Remove",
+                    })
+                  }
+                >
+                  <option>Editor</option>
+                  <option>Viewer</option>
+                  <option>Remove</option>
+                </select>
+              ) : (
+                m.role
+              )}
+            </div>
+          ))}
+          {owner && (
+            <>
+              <hr />
+              <div className="row">
+                <select
+                  value={role}
+                  onChange={(e) => grant(e.target.value as "Viewer" | "Editor")}
+                >
+                  <option>Editor</option>
+                  <option>Viewer</option>
+                </select>
+                <button
+                  className="primary"
+                  onClick={() => run({ op: "invite", role })}
+                >
+                  <Link2 />
+                  Create link
+                </button>
+              </div>
+              <small>One use · Expires after 7 days</small>
+              {key && <CopyValue value={location.origin + "/#invite=" + key} />}
+              {p.invitations.map((i) => (
+                <div className="row between" key={i.id}>
+                  {i.role} · {new Date(i.expires).toLocaleString()}
+                  <button
+                    onClick={() => {
+                      link("");
+                      run({ op: "revoke", id: i.id });
+                    }}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
+        </Modal>
+      )}
+      {panel === "versions" && (
+        <Modal title="Version history" close={close}>
+          {write && (
+            <button
+              className="primary"
+              disabled={!ready}
+              onClick={() => show("save")}
+            >
+              Save version
+            </button>
+          )}
+          {!p.versions.length && <p>No named versions yet.</p>}
+          {p.versions.map((v) => (
+            <div className="row between" key={v.id}>
+              <div>
+                {v.name}
+                <br />
+                <small>
+                  r{v.revision} · {new Date(v.created).toLocaleString()}
+                </small>
+              </div>
+              {owner && (
+                <button
+                  disabled={!ready}
+                  onClick={() => {
+                    restore(v.id);
+                    show("restore");
+                  }}
+                >
+                  Restore
+                </button>
+              )}
+            </div>
+          ))}
+        </Modal>
+      )}
+      {panel === "save" && (
+        <Form
+          title="Save version"
+          close={close}
+          save={(name) => act({ op: "snapshot", name })}
+        />
+      )}
+      {panel === "restore" && (
+        <Form
+          title="Restore this version?"
+          label="Restore"
+          text="Replace all current files? A copy of the current version will be saved."
+          close={close}
+          save={() => act({ op: "restore", id: version, revision })}
+        />
+      )}
+      {panel === "citations" && (
+        <Modal title="Citations" close={close}>
+          {!refs.length && <p>Add a .bib file to see citation keys.</p>}
+          {refs.map((key, i) => (
+            <button
+              key={i}
+              disabled={!write || !ready}
+              onClick={() => {
+                const sel = editor.current!.read();
+                editor.current!.replace(
+                  sel.from,
+                  sel.to,
+                  "\\cite{" + key + "}",
+                );
+                close();
+              }}
+            >
+              Insert {key}
+            </button>
+          ))}
+        </Modal>
+      )}
+      {panel === "builds" && (
+        <Modal title="Build history" close={close}>
+          {write && (
+            <button className="outline" onClick={() => show("workers")}>
+              <Monitor />
+              Manage workers
+            </button>
+          )}
+          {!p.builds.length && (
+            <p>No builds yet. Compile with a paired TeX Live worker.</p>
+          )}
+          {latest?.status === "queued" && (
+            <p>Waiting for an available {latest.engine} worker.</p>
+          )}
+          {p.builds.map((b) => (
+            <section className="job" key={b.id}>
+              <div className="row between">
+                <b>
+                  r{b.revision} · {b.engine} · {b.status}
+                </b>
+                {b.artifact ? (
+                  <button
+                    onClick={() => {
+                      see(b.id);
+                      preview(true);
+                      assist(false);
+                      screen("preview");
+                      close();
+                    }}
+                  >
+                    View PDF
+                  </button>
+                ) : (
+                  write &&
+                  ["queued", "running"].includes(b.status) && (
+                    <button onClick={() => run({ op: "cancel", id: b.id })}>
+                      Cancel
+                    </button>
+                  )
+                )}
+              </div>
+              <small>
+                {new Date(b.created).toLocaleString()} {b.version}
+              </small>
+              {b.log && (
+                <details>
+                  <summary>Compiler log</summary>
+                  <pre>{b.log}</pre>
+                  {[...b.log.matchAll(/(?:main\.tex:|l\.)(\d+)/g)]
+                    .slice(0, 8)
+                    .map((m, i) => (
+                      <button
+                        key={i}
+                        onClick={() => {
+                          open(main);
+                          close();
+                          setTimeout(() => editor.current?.go(+m[1]), 100);
+                        }}
+                      >
+                        main.tex:{m[1]}
+                      </button>
+                    ))}
+                </details>
+              )}
+            </section>
+          ))}
+        </Modal>
+      )}
+      {panel === "workers" && (
+        <Modal title="Compilation workers" close={close}>
+          <p>
+            Only pair a computer you trust. It will receive project sources for
+            queued builds. Paste this private pairing code into the desktop app.
+          </p>
+          <button
+            className="primary"
+            onClick={() =>
+              run({ op: "pair", name: client.me.name + "’s worker" })
+            }
+          >
+            Pair computer
+          </button>
+          {key && <CopyValue value={location.origin + "#" + key} />}
+          {p.workers.map((w) => (
+            <div className="row between" key={w.id}>
+              {w.name} · {w.id.slice(0, 5)}
+              {owner && (
+                <button onClick={() => run({ op: "unpair", id: w.id })}>
+                  Revoke
+                </button>
+              )}
+            </div>
+          ))}
+        </Modal>
+      )}
+    </main>
+  );
+}

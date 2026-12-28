@@ -1,0 +1,585 @@
+"use client";
+import { useState, useEffect, useCallback } from "react";
+import dynamic from "next/dynamic";
+import {
+  Search,
+  SlidersHorizontal,
+  Plus,
+  FolderClosed,
+  Clock3,
+  Users,
+  Star,
+  LayoutGrid,
+  List,
+  Settings as Gear,
+  Ellipsis,
+  Download,
+  Pencil,
+  Trash2,
+  ChevronDown,
+  Command,
+  PanelLeft,
+  FileText,
+  ArrowUpRight,
+  BookOpen,
+  Check,
+  Menu,
+} from "lucide-react";
+import type { Client, Card, Action } from "../../../packages/core/src/model";
+import {
+  api,
+  notify,
+  Logo,
+  Theme,
+  Avatars,
+  useUI,
+  Settings,
+  Form,
+  Modal,
+} from "./ui";
+const Workspace = dynamic(() => import("./workspace"), {
+  ssr: false,
+  loading: () => <div className="loading">Opening workspace…</div>,
+});
+type Session = Client & { demo: boolean };
+function SignIn({ session, invite }: { session: Session; invite: string }) {
+  async function login(provider: string) {
+    if (provider === "demo") {
+      await api("demo", {});
+      location.assign("/" + (invite ? "#invite=" + invite : ""));
+      return;
+    }
+    await api("begin", { invite });
+    const { csrfToken } = await api("auth/csrf");
+    const form = document.createElement("form");
+    form.action = "/api/auth/signin/" + provider;
+    form.method = "post";
+    for (const [name, value] of Object.entries({
+      csrfToken,
+      callbackUrl: location.origin + "/api/finish",
+    })) {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value as string;
+      form.append(input);
+    }
+    document.body.append(form);
+    form.submit();
+  }
+  return (
+    <div className="login">
+      <section>
+        <Logo />
+        <h1>{invite ? "Join a project" : "Welcome to KRAB"}</h1>
+        <p>Sign in to your private research workspace.</p>
+        {session.providers.map((p) => (
+          <button
+            className="primary"
+            key={p}
+            onClick={() => login(p).catch(notify)}
+          >
+            Continue with {p === "google" ? "Google" : "GitHub"}
+          </button>
+        ))}
+        {session.demo && (
+          <button
+            className="outline"
+            onClick={() => login("demo").catch(notify)}
+          >
+            Open local demo
+          </button>
+        )}
+        {!session.demo && !session.providers.length && (
+          <p>OAuth is unconfigured. See the setup guide to enable sign-in.</p>
+        )}
+      </section>
+    </div>
+  );
+}
+export default function Home() {
+  const [session, set] = useState<Session>(),
+    [id, select] = useState(""),
+    [invite, setInvite] = useState(""),
+    [error, fail] = useState("");
+  const { settings, message } = useUI();
+  const load = useCallback(async () => {
+    const params = new URLSearchParams(location.search),
+      key = new URLSearchParams(location.hash.slice(1)).get("invite") || "";
+    let data = await api<Session>("session");
+    if (!data.me && data.demo && !params.has("signedout")) {
+      await api("demo", {});
+      data = await api("session");
+    }
+    setInvite(key);
+    if (data.me && key) {
+      try {
+        const { id } = await api("accept", { key });
+        history.replaceState(null, "", "/?project=" + id);
+        data = await api("session");
+      } catch (e) {
+        notify(e);
+        history.replaceState(null, "", "/");
+      }
+    }
+    set(data);
+    select(new URLSearchParams(location.search).get("project") || "");
+  }, []);
+  useEffect(() => {
+    useUI.setState({
+      font: Number(localStorage.getItem("font")) || 14,
+      wrap: localStorage.getItem("wrap") !== "false",
+    });
+    const refresh = () => load().catch((e) => fail(e.message));
+    refresh();
+    window.addEventListener("popstate", refresh);
+    return () => window.removeEventListener("popstate", refresh);
+  }, [load]);
+  function open(id = "") {
+    history.pushState(null, "", id ? "/?project=" + id : "/");
+    select(id);
+    if (!id) load().catch(notify);
+  }
+  return (
+    <>
+      {message && (
+        <div className="toast" role="status">
+          {message}
+        </div>
+      )}
+      {!session ? (
+        <div className="loading">{error || <Logo />}</div>
+      ) : !session.me ? (
+        <SignIn session={session} invite={invite} />
+      ) : (
+        <>
+          {settings && (
+            <Settings client={session} refresh={() => load().catch(notify)} />
+          )}
+          {id ? (
+            <Workspace key={id} id={id} client={session} back={() => open()} />
+          ) : (
+            <Dashboard client={session} open={open} refresh={load} />
+          )}
+        </>
+      )}
+    </>
+  );
+}
+function ago(t: number) {
+  const m = Math.floor((Date.now() - t) / 60000);
+  return m < 1
+    ? "Just now"
+    : m < 60
+      ? m + " min ago"
+      : m < 1440
+        ? Math.floor(m / 60) + " hr ago"
+        : m < 2880
+          ? "Yesterday"
+          : m < 10080
+            ? Math.floor(m / 1440) + " days ago"
+            : new Date(t).toLocaleDateString("en", {
+                month: "short",
+                day: "numeric",
+              });
+}
+function Thumbnail({ p }: { p: Card }) {
+  const title = p.excerpt.match(/\\title\{([^}]+)\}/)?.[1] || p.name;
+  const abstract = p.excerpt.match(
+    /\\begin\{abstract\}([^]*?)\\end\{abstract\}/,
+  )?.[1];
+  const sample = p.excerpt.split("\\begin{document}")[1]?.trim() || "";
+  const fig = p.excerpt.match(/% diagram (\d+)/)?.[1];
+  return (
+    <div className="thumbnail" aria-hidden>
+      <article>
+        <h3>{title}</h3>
+        <center>
+          {p.excerpt.match(/\\author\{([^}]+)\}/)?.[1] || p.members[0].name}
+        </center>
+        {fig && <Diagram n={+fig} />}
+        {abstract ? (
+          <>
+            <center>
+              <b>Abstract</b>
+            </center>
+            <p>{abstract}</p>
+          </>
+        ) : (
+          <p>{sample.replace(/\\end\{document\}/, "")}</p>
+        )}
+        {p.excerpt
+          .split("\\section{")
+          .slice(1, 4)
+          .map((s, i) => (
+            <section key={i}>
+              <b>
+                {i + 1} &nbsp; {s.split("}")[0]}
+              </b>
+              <p>{s.split("}")[1].split("\\")[0]}</p>
+            </section>
+          ))}
+      </article>
+    </div>
+  );
+}
+function Diagram({ n }: { n: number }) {
+  const line = (k: number) =>
+    Array.from({ length: 120 }, (_, i) => {
+      const t = (i / 119) * 2 * Math.PI;
+      return n === 0
+        ? [
+            100 + 69 * Math.cos(t + k * 0.09) * Math.cos(2 * t),
+            34 + 30 * Math.sin(3 * t + k * 0.12),
+          ]
+        : n === 1
+          ? [
+              100 + 76 * Math.cos(t + k * 0.14),
+              34 + 28 * Math.sin(2 * t + k * 0.45),
+            ]
+          : n === 2
+            ? [
+                i * 1.65,
+                34 +
+                  Math.sin(t * 2 + k * 0.12) *
+                    Math.exp(-((i - 55) ** 2) / 900) *
+                    29,
+              ]
+            : n === 3
+              ? [
+                  100 + (49 + k) * Math.sin(t),
+                  34 + 19 * Math.cos(3 * t) + 10 * Math.sin(t + k * 0.12),
+                ]
+              : [
+                  i * 1.65,
+                  56 - 46 * Math.exp(-((i - 35 - k * 2) ** 2) / 380) + k * 0.12,
+                ];
+    })
+      .map((x) => x.map((v) => v.toFixed(1)).join(","))
+      .join(" ");
+  return (
+    <svg viewBox="0 0 200 68" aria-hidden>
+      {Array.from({ length: 21 }, (_, i) => (
+        <polyline
+          key={i}
+          points={line(i)}
+          fill="none"
+          stroke="#171719"
+          strokeWidth=".5"
+        />
+      ))}
+    </svg>
+  );
+}
+const groups = ["All projects", "Recent", "Starred", "Shared with me"];
+function Dashboard({
+  client,
+  open,
+  refresh,
+}: {
+  client: Client;
+  open: (id: string) => void;
+  refresh: () => Promise<void>;
+}) {
+  const [group, setGroup] = useState(0),
+    [q, query] = useState(""),
+    [view, setView] = useState("grid"),
+    [sort, order] = useState("Last edited"),
+    [menu, show] = useState(""),
+    [modal, dialog] = useState(""),
+    [target, choose] = useState<Card>(),
+    [template, pick] = useState("article"),
+    [stars, star] = useState<string[]>([]),
+    [nav, toggle] = useState(false);
+  const key = "stars-" + client.me.id;
+  useEffect(() => {
+    setView(localStorage.getItem("view") || "grid");
+    star(JSON.parse(localStorage.getItem(key) || "[]"));
+    function shortcut(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+        e.preventDefault();
+        document.getElementById("find")?.focus();
+      }
+      if (e.key === "Escape") show("");
+    }
+    const close = () => show("");
+    document.addEventListener("keydown", shortcut);
+    document.addEventListener("click", close);
+    return () => {
+      document.removeEventListener("keydown", shortcut);
+      document.removeEventListener("click", close);
+    };
+  }, [key]);
+  const filtered = client.projects
+    .filter((p) =>
+      group === 1
+        ? Date.now() - p.updated < 7 * 86400000
+        : group === 2
+          ? stars.includes(p.id)
+          : group === 3
+            ? p.members[0].id !== client.me.id
+            : true,
+    )
+    .filter((p) => p.name.toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) =>
+      sort === "Name" ? a.name.localeCompare(b.name) : b.updated - a.updated,
+    );
+  const close = () => dialog("");
+  const change = async (a: Action) => {
+    await api("projects/" + target!.id, a);
+    await refresh();
+  };
+  return (
+    <main className="dash">
+      {nav && (
+        <button
+          className="scrim"
+          onClick={() => toggle(false)}
+          aria-label="Close sidebar"
+        />
+      )}
+      <aside className={"sidebar " + (nav ? "visible-nav" : "")}>
+        <Logo />
+        <div className="caption">Workspace</div>
+        {groups.map((name, i) => {
+          const Icon = [FolderClosed, Clock3, Star, Users][i];
+          return (
+            <button
+              className={group === i ? "active" : ""}
+              key={name}
+              onClick={() => {
+                setGroup(i);
+                query("");
+                toggle(false);
+              }}
+            >
+              <Icon />
+              {name}
+              {i === 0 && <small>{client.projects.length}</small>}
+            </button>
+          );
+        })}
+        <div className="grow" />
+        <button onClick={() => dialog("guide")}>
+          <BookOpen />
+          Quick guide
+        </button>
+        <button onClick={() => useUI.setState({ settings: true })}>
+          <Gear />
+          Settings
+        </button>
+        <footer>
+          <button onClick={() => useUI.setState({ settings: true })}>
+            <Avatars people={[client.me]} />
+            <b>{client.me.name}</b>
+            <ChevronDown />
+          </button>
+        </footer>
+      </aside>
+      <div className="dash-main">
+        <header>
+          <button className="mobile" onClick={() => toggle(true)}>
+            <Menu />
+          </button>
+          <span className="muted">Workspace</span>
+          <span className="slash">/</span>
+          {groups[group]}
+          <div className="grow" />
+          <Theme />
+        </header>
+        <div className="content">
+          <div className="row between heading">
+            <h1>{groups[group]}</h1>
+            <button className="primary" onClick={() => dialog("new")}>
+              <Plus />
+              New project
+            </button>
+          </div>
+          <div className="row toolbar">
+            <div className="search">
+              <Search />
+              <input
+                id="find"
+                value={q}
+                placeholder="Search projects..."
+                onChange={(e) => query(e.target.value)}
+              />
+              <kbd>
+                <Command /> K
+              </kbd>
+            </div>
+            <span className="grow" />
+            <label className="sort">
+              <SlidersHorizontal />
+              <select
+                aria-label="Sort projects"
+                value={sort}
+                onChange={(e) => order(e.target.value)}
+              >
+                <option>Last edited</option>
+                <option>Name</option>
+              </select>
+              <ChevronDown />
+            </label>
+            <div className="toggle">
+              {["grid", "list"].map((v, i) => (
+                <button
+                  title={v + " view"}
+                  key={v}
+                  aria-pressed={view === v}
+                  onClick={() => {
+                    setView(v);
+                    localStorage.setItem("view", v);
+                  }}
+                >
+                  {i ? <List /> : <LayoutGrid />}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={"projects " + view}>
+            {filtered.map((p) => (
+              <article key={p.id} className="project">
+                <button
+                  className="open-project"
+                  aria-label={"Open " + p.name}
+                  onClick={() => open(p.id)}
+                />
+                {view === "grid" ? <Thumbnail p={p} /> : <FileText />}
+                <div className="info">
+                  <div className="title">{p.name}</div>
+                  <div className="row meta">
+                    Edited {ago(p.updated)}
+                    <span className="grow" />
+                    <Avatars people={p.members} />
+                  </div>
+                </div>
+                <div className="actions">
+                  <button
+                    className={stars.includes(p.id) ? "starred" : "star"}
+                    title="Star project"
+                    onClick={() => {
+                      const next = stars.includes(p.id)
+                        ? stars.filter((x) => x !== p.id)
+                        : [...stars, p.id];
+                      star(next);
+                      localStorage.setItem(key, JSON.stringify(next));
+                    }}
+                  >
+                    <Star />
+                  </button>
+                  <button
+                    title="Project menu"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      show(menu === p.id ? "" : p.id);
+                      choose(p);
+                    }}
+                  >
+                    <Ellipsis />
+                  </button>
+                  {menu === p.id && (
+                    <div className="dropdown">
+                      <button onClick={() => open(p.id)}>
+                        <ArrowUpRight />
+                        Open
+                      </button>
+                      <a href={"/api/export/" + p.id}>
+                        <Download />
+                        Export
+                      </a>
+                      {p.members[0].id === client.me.id && (
+                        <>
+                          <button onClick={() => dialog("rename")}>
+                            <Pencil />
+                            Rename
+                          </button>
+                          <button onClick={() => dialog("delete")}>
+                            <Trash2 />
+                            Delete
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+          {!filtered.length && (
+            <div className="empty">
+              <FolderClosed />
+              <h2>{q ? "No matching projects" : "No projects here yet"}</h2>
+              <p>
+                {q
+                  ? "Try another search."
+                  : group === 2
+                    ? "Star a project to find it here."
+                    : group === 3
+                      ? "Projects you join will appear here."
+                      : "Start with a blank document or a research article."}
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+      {modal === "new" && (
+        <Form
+          title="New project"
+          label="Create project"
+          close={close}
+          save={async (name) => {
+            const { id } = await api("projects", { name, template });
+            open(id);
+          }}
+        >
+          <label>
+            Template
+            <select value={template} onChange={(e) => pick(e.target.value)}>
+              <option value="article">Research article</option>
+              <option value="blank">Blank document</option>
+            </select>
+          </label>
+        </Form>
+      )}
+      {modal === "rename" && (
+        <Form
+          title="Rename project"
+          initial={target?.name}
+          close={close}
+          save={(name) => change({ op: "rename", name })}
+        />
+      )}
+      {modal === "delete" && (
+        <Form
+          title="Delete project?"
+          text={
+            "Permanently delete " +
+            target?.name +
+            " and its history for all members?"
+          }
+          label="Delete"
+          close={close}
+          save={() => change({ op: "delete" })}
+        />
+      )}
+      {modal === "guide" && (
+        <Modal title="Quick guide" close={close}>
+          <p>
+            Open a project and edit main.tex. Changes save automatically. Use
+            Share to invite your team.
+          </p>
+          <p>
+            Use ⌘ or Ctrl with K to find projects, F to search a file, and Enter
+            to compile. Pair an opted-in worker from the build panel for full
+            TeX Live output.
+          </p>
+          <p>
+            Save a version before major edits. Owners can restore a version from
+            History.
+          </p>
+        </Modal>
+      )}
+    </main>
+  );
+}
