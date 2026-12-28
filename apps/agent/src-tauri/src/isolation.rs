@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const IMAGE: &str = "ghcr.io/nrynmish/krab-texlive:full-2026-12-29";
+pub const IMAGE: &str = "ghcr.io/nrynmish/krab-texlive@sha256:f6230672f0f2dacc4d1a1393dfb6e70a43ee5713276d6863fb3f2197ac1ba1ef";
 const RUNNER: &str = include_str!("../../sandbox/runner.py");
 const MAX_OUTPUT: u64 = 20_000_000;
 
