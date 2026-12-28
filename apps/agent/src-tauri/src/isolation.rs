@@ -7,9 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const IMAGE: &str = "krab-texlive:1";
+pub const IMAGE: &str = "ghcr.io/nrynmish/krab-texlive:full-2026-12-29";
 const RUNNER: &str = include_str!("../../sandbox/runner.py");
-const BUILD: &str = include_str!("../../sandbox/Dockerfile");
 const MAX_OUTPUT: u64 = 20_000_000;
 
 pub fn docker() -> Command {
@@ -22,11 +21,19 @@ pub fn docker() -> Command {
     if let Some(home) = env::var_os("HOME") {
         paths.push(PathBuf::from(home).join(".docker/bin/docker"));
     }
-    Command::new(paths.into_iter().find(|p| p.is_file()).unwrap_or_else(|| "docker".into()))
+    Command::new(
+        paths
+            .into_iter()
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| "docker".into()),
+    )
 }
 
 pub fn detects_tex() -> bool {
-    let mut paths = vec![PathBuf::from("/Library/TeX/texbin"), PathBuf::from("/usr/bin")];
+    let mut paths = vec![
+        PathBuf::from("/Library/TeX/texbin"),
+        PathBuf::from("/usr/bin"),
+    ];
     if let Some(p) = env::var_os("PATH") {
         paths.extend(env::split_paths(&p));
     }
@@ -40,25 +47,37 @@ pub fn detects_tex() -> bool {
             }
         }
     }
-    paths.iter().any(|p| p.join("pdflatex").is_file() || p.join("pdflatex.exe").is_file())
+    paths
+        .iter()
+        .any(|p| p.join("pdflatex").is_file() || p.join("pdflatex.exe").is_file())
 }
 
 pub fn install() -> Result<(), String> {
-    let mut child = docker().args(["build", "--pull", "-t", IMAGE, "-"])
-        .stdin(Stdio::piped()).spawn().map_err(|_| "Docker is unavailable")?;
-    child.stdin.take().unwrap().write_all(BUILD.as_bytes()).map_err(|_| "Build failed")?;
-    match child.wait() {
-        Ok(status) if status.success() => Ok(()),
-        _ => Err("Managed installation failed. Check Docker and free disk space.".into()),
+    let status = docker()
+        .args(["pull", IMAGE])
+        .status()
+        .map_err(|_| "Docker is unavailable")?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Could not download the managed TeX Live image.".into())
     }
 }
 
 pub fn cool() -> bool {
     if let Ok(zones) = fs::read_dir("/sys/class/thermal") {
         for zone in zones.flatten() {
-            if !zone.file_name().to_string_lossy().starts_with("thermal_zone") { continue; }
+            if !zone
+                .file_name()
+                .to_string_lossy()
+                .starts_with("thermal_zone")
+            {
+                continue;
+            }
             if let Ok(temp) = fs::read_to_string(zone.path().join("temp")) {
-                if temp.trim().parse::<i32>().unwrap_or(0) >= 85000 { return false; }
+                if temp.trim().parse::<i32>().unwrap_or(0) >= 85000 {
+                    return false;
+                }
             }
         }
     }
@@ -66,32 +85,61 @@ pub fn cool() -> bool {
 }
 
 fn flags() -> Vec<&'static str> {
-    vec!["run", "--rm", "--pull=never", "-i", "--network=none", "--read-only",
-         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534",
-         "--cpus=0.4", "--memory=1024m", "--memory-swap=1024m", "--pids-limit=64",
-         "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777", "--log-driver=none"]
+    vec![
+        "run",
+        "--rm",
+        "--pull=never",
+        "-i",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user=65534:65534",
+        "--env=HOME=/tmp",
+        "--env=TEXMFVAR=/tmp/texmf-var",
+        "--env=XDG_CACHE_HOME=/tmp/cache",
+        "--cpus=0.4",
+        "--memory=1024m",
+        "--memory-swap=1024m",
+        "--pids-limit=64",
+        "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777",
+        "--log-driver=none",
+    ]
 }
 
 pub fn versions() -> Result<String, String> {
     let output = docker().args(flags()).args([IMAGE, "python3", "-c",
         "import json,subprocess; print(json.dumps({e:subprocess.check_output([e,'--version']).decode().splitlines()[0] for e in ['pdflatex','xelatex','lualatex']}))"])
         .output().map_err(|_| "Docker is unavailable")?;
-    if !output.status.success() { return Err("Install the managed TeX Live image first.".into()); }
+    if !output.status.success() {
+        return Err("Install the managed TeX Live image first.".into());
+    }
     String::from_utf8(output.stdout).map_err(|_| "Invalid version response".into())
 }
 
 pub fn execute(input: Vec<u8>, mut authorized: impl FnMut() -> bool) -> Result<Vec<u8>, String> {
-    if !cool() || !authorized() { return Err("Worker unavailable".into()); }
+    if !cool() || !authorized() {
+        return Err("Worker unavailable".into());
+    }
     let name = format!("krab-{}", std::process::id());
-    let mut child = docker().args(flags()).args(["--name", &name, IMAGE, "python3", "-c", RUNNER])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
+    let mut child = docker()
+        .args(flags())
+        .args(["--name", &name, IMAGE, "python3", "-c", RUNNER])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .map_err(|_| "Unable to start isolated build")?;
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    thread::spawn(move || { let _ = stdin.write_all(&input); });
+    thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes).map(|_| bytes)
+        stdout
+            .take(MAX_OUTPUT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
     });
     let start = Instant::now();
     loop {
@@ -121,11 +169,20 @@ mod tests {
     #[test]
     fn resource_and_isolation_flags() {
         let args = flags();
-        for required in ["--network=none", "--read-only", "--cpus=0.4", "--memory=1024m",
-                         "--security-opt=no-new-privileges", "--user=65534:65534", "--cap-drop=ALL"] {
+        for required in [
+            "--network=none",
+            "--read-only",
+            "--cpus=0.4",
+            "--memory=1024m",
+            "--security-opt=no-new-privileges",
+            "--user=65534:65534",
+            "--cap-drop=ALL",
+        ] {
             assert!(args.contains(&required));
         }
-        assert!(!args.iter().any(|s| s.starts_with("--mount") || s.starts_with("-v") || *s == "--privileged"));
+        assert!(!args
+            .iter()
+            .any(|s| s.starts_with("--mount") || s.starts_with("-v") || *s == "--privileged"));
     }
 
     #[test]
@@ -141,9 +198,12 @@ mod integration {
     #[test]
     #[ignore = "requires Docker and the managed TeX Live image"]
     fn all_engines_produce_pdf() {
-        let data = "XGRvY3VtZW50Y2xhc3N7YXJ0aWNsZX0KXGJlZ2lue2RvY3VtZW50fQpLUkFCClxlbmR7ZG9jdW1lbnR9Cg==";
+        let data =
+            "XGRvY3VtZW50Y2xhc3N7YXJ0aWNsZX0KXGJlZ2lue2RvY3VtZW50fQpLUkFCClxlbmR7ZG9jdW1lbnR9Cg==";
         for engine in ["pdflatex", "xelatex", "lualatex"] {
-            let job = format!(r#"{{"engine":"{engine}","files":[{{"path":"main.tex","data":"{data}"}}]}}"#);
+            let job = format!(
+                r#"{{"engine":"{engine}","files":[{{"path":"main.tex","data":"{data}"}}]}}"#
+            );
             let raw = execute(job.into_bytes(), || true).unwrap();
             let output = String::from_utf8(raw).unwrap();
             assert!(output.contains("JVBERi0"), "{} failed: {}", engine, output);

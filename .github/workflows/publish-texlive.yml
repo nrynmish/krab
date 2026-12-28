@@ -1,0 +1,41 @@
+name: Publish full TeX Live image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+
+      - name: Mirror upstream full TeX Live image to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          SOURCE=docker://docker.io/texlive/texlive:latest-full
+          DEST=docker://ghcr.io/nrynmish/krab-texlive:full-2026-12-29
+
+          SOURCE_DIGEST="$(skopeo inspect --raw "$SOURCE" | sha256sum | awk '{print $1}')"
+
+          echo "Upstream digest: sha256:${SOURCE_DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+          skopeo copy --all --preserve-digests \
+            --dest-creds "${GHCR_USER}:${GHCR_TOKEN}" \
+            "docker://docker.io/texlive/texlive@sha256:${SOURCE_DIGEST}" \
+            "$DEST"
+
+          DEST_DIGEST="$(skopeo inspect --raw \
+            --creds "${GHCR_USER}:${GHCR_TOKEN}" "$DEST" | sha256sum | awk '{print $1}')"
+
+          echo "GHCR digest: sha256:${DEST_DIGEST}" >> "$GITHUB_STEP_SUMMARY"

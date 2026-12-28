@@ -1,6 +1,2 @@
-FROM debian:bookworm-slim
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends texlive-full biber latexmk python3 && rm -rf /var/lib/apt/lists/*
+FROM ghcr.io/nrynmish/krab-texlive:full-2026-12-29
 ENV HOME=/tmp TEXMFVAR=/tmp/texmf-var XDG_CACHE_HOME=/tmp/cache
-WORKDIR /tmp
-USER 65534:65534
