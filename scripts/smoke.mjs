@@ -1,4 +1,5 @@
 import { JSDOM, requestInterceptor } from "jsdom";
+import assert from "node:assert/strict";
 import { duplexPair } from "node:stream";
 import { WebSocket } from "ws";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -9,15 +10,28 @@ import { serve } from "../apps/api/src/static.ts";
 import { store, sqlite, local } from "../apps/api/src/storage.ts";
 const origin = "http://127.0.0.1:3840",
   dir = mkdtempSync(tmpdir() + "/krab-");
-const app = await api(await store(sqlite()), local(dir), {
+const database = sqlite();
+let interruptSave;
+const db = await store({
+  ...database,
+  save(data, generation) {
+    if (!interruptSave) return database.save(data, generation);
+    const interrupted = interruptSave;
+    interruptSave = undefined;
+    return interrupted.promise;
+  },
+});
+const app = await api(db, local(dir), {
   origin,
   demo: true,
 });
 serve(app);
-let cookie = "";
+let cookie = "",
+  logoutRequests = 0;
 async function request(path, options = {}) {
   const url = new URL(path, origin);
   if (url.origin !== origin) throw Error("Unexpected request");
+  if (url.pathname === "/api/logout") logoutRequests++;
   const response = await app.inject({
     url: url.pathname + url.search,
     method: options.method || "GET",
@@ -120,6 +134,78 @@ try {
       doc.querySelector(".sync")?.textContent === "Saved",
     "new file",
   );
+  // Exercise the shipped bundle, real WebSocket framing and the actual
+  // coordinator. Hold a write while trying Back, then fail it exactly once.
+  const url = dom.window.location.href;
+  const projectId = new URL(url).searchParams.get("project");
+  const project = () => db.read().projects.find((p) => p.id === projectId);
+  const methods = () => project().files.find((f) => f.path === "methods.tex");
+  const revision = project().revision;
+  const socket = sockets.at(-1);
+  async function holdEdit(value) {
+    const failure = Promise.withResolvers();
+    interruptSave = failure;
+    const paste = new dom.window.Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(paste, "clipboardData", {
+      value: { getData: () => value },
+    });
+    doc.querySelector(".cm-content").dispatchEvent(paste);
+    await until(
+      () =>
+        !interruptSave && doc.querySelector(".sync")?.textContent === "Saving",
+      "pending edit",
+    );
+    return () => failure.reject(Error("Simulated save interruption"));
+  }
+  const edit = "% recovered after interruption";
+  const failSave = await holdEdit(edit);
+  let traversed = false;
+  dom.window.addEventListener(
+    "popstate",
+    () => {
+      traversed = true;
+    },
+    { once: true },
+  );
+  dom.window.history.back();
+  await until(
+    () => traversed && dom.window.location.href === url,
+    "blocked Back",
+  );
+  assert.equal(doc.querySelector(".cm-content")?.textContent, edit);
+  assert.equal(methods().text, "");
+  assert.equal(sockets.at(-1), socket);
+  doc.querySelector(".home").click();
+  assert.equal(dom.window.location.href, url);
+  doc.querySelector('[title="Settings"]').click();
+  const signOut = () =>
+    [...doc.querySelectorAll(".dialog button")].find(
+      (b) => b.textContent.trim() === "Sign out",
+    );
+  await until(signOut, "sign-out control");
+  signOut().click();
+  assert.equal(logoutRequests, 0);
+  doc.querySelector('.dialog [aria-label="Close"]').click();
+  await until(() => !doc.querySelector(".dialog"), "close settings");
+  let closed;
+  socket.once("close", (code) => {
+    closed = code;
+  });
+  failSave();
+  await until(() => closed !== undefined, "retryable close");
+  assert.equal(closed, 1013);
+  await until(
+    () =>
+      sockets.at(-1) !== socket &&
+      doc.querySelector(".sync")?.textContent === "Saved",
+    "reconnected editor",
+  );
+  assert.equal(methods().text, edit);
+  assert.equal(project().revision, revision + 1);
+  assert.equal(doc.querySelector(".cm-content")?.textContent, edit);
   doc.querySelector(".compile button").click();
   await until(
     () =>
@@ -128,6 +214,9 @@ try {
         ?.textContent.includes("Waiting for an available"),
     "compile queue",
   );
+  const job = project().jobs.at(-1);
+  assert.equal(job.revision, project().revision);
+  assert.equal(job.inputs.find((f) => f.path === "methods.tex")?.text, edit);
   doc.querySelector('.dialog [aria-label="Close"]').click();
   await until(() => !doc.querySelector(".dialog"), "close dialog");
   doc.querySelector('[title="Share"]').click();
@@ -140,11 +229,73 @@ try {
   );
   doc.querySelector('.dialog [aria-label="Close"]').click();
   await until(() => !doc.querySelector(".dialog"), "close sharing");
+  // An owner in another tab restores the tree before this tab can retry.
+  // A same-named file must never receive edits for the old identity.
+  async function projectAction(action) {
+    const response = await request("/api/projects/" + projectId, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(action),
+    });
+    assert.equal(response.status, 200);
+  }
+  await projectAction({ op: "snapshot", name: "Before replacement" });
+  const previousId = methods().id;
+  const failAgain = await holdEdit(" (pending draft)");
+  const pending = doc.querySelector(".cm-content").textContent;
+  assert.ok(pending.includes("(pending draft)"));
+  failAgain();
+  await projectAction({
+    op: "restore",
+    id: project().versions[0].id,
+    revision: project().revision,
+  });
+  const draft = () => doc.querySelector('[aria-label="Unsaved draft"]');
+  await until(() => draft()?.value === pending, "recovery after restore");
+  assert.notEqual(methods().id, previousId);
+  assert.equal(methods().text, edit);
+  const discard = () =>
+    [...doc.querySelectorAll("button")]
+      .find((b) => b.textContent === "Discard draft")
+      .click();
+  dom.window.confirm = () => false;
+  discard();
+  assert.equal(draft().value, pending);
+  dom.window.confirm = () => true;
+  discard();
+  await until(
+    () =>
+      doc.querySelector(".sync")?.textContent === "Saved" &&
+      doc.querySelector(".cm-content")?.textContent.includes("documentclass"),
+    "restored workspace",
+  );
+  assert.equal(methods().text, edit);
+  // A failed preflight must leave an actionable message in build history
+  // even though there is no new job to carry a log.
+  const image = Buffer.alloc(5_600_001).toString("base64");
+  for (let i = 0; i < 9; i++)
+    await projectAction({
+      op: "create",
+      kind: "asset",
+      path: `large-${i}.png`,
+      data: image,
+    });
+  doc.querySelector(".compile button").click();
+  await until(
+    () =>
+      doc
+        .querySelector('.dialog [role="alert"]')
+        ?.textContent.includes("48 MiB"),
+    "oversize compile explanation",
+  );
+  assert.equal(project().jobs.length, 1);
+  doc.querySelector('.dialog [aria-label="Close"]').click();
+  await until(() => !doc.querySelector(".dialog"), "close build history");
   doc.querySelector(".home").click();
   await until(() => doc.querySelector(".projects.list"), "return to dashboard");
   await sleep(100);
   console.log(
-    "Compiled dashboard, list, project, WebSocket and CodeMirror loaded. Project open in jsdom took " +
+    "Compiled app passed pending Back, save interruption, reconnect, compile and restore checks. Project open in jsdom took " +
       elapsed +
       " ms.",
   );

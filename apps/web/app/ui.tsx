@@ -213,9 +213,11 @@ export function Theme() {
   );
 }
 export function Settings({
+  canLeave,
   client,
   refresh,
 }: {
+  canLeave: () => boolean;
   client: Client;
   refresh: () => void;
 }) {
@@ -260,11 +262,12 @@ export function Settings({
       </label>
       <button
         type="button"
-        onClick={() =>
+        onClick={() => {
+          if (!canLeave()) return;
           api("logout", {})
             .then(() => location.assign("/?signedout"))
-            .catch(notify)
-        }
+            .catch(notify);
+        }}
       >
         <LogOut /> Sign out
       </button>

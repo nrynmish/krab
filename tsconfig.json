@@ -17,6 +17,7 @@
     "apps/**/*.tsx",
     "packages/**/*.ts",
     "tests/**/*.ts",
+    "tests/**/*.tsx",
     "e2e/**/*.ts",
     "playwright.config.ts",
     "scripts/**/*.ts"

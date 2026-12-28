@@ -1,10 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod input_limits;
 mod isolation;
 
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use serde_json::{json, Value};
 use std::{
-    io::Read,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -41,11 +41,24 @@ impl Connection {
             return Err("Pairing revoked. Disconnect and pair again.".into());
         }
         if !response.status().is_success() { return Err("Request rejected".into()); }
-        serde_json::from_reader(response.take(72_000_000)).map_err(|_| "Invalid coordinator response".into())
+        input_limits::read_response(response, |reader| serde_json::from_reader(reader))
     }
 }
 
 fn active() -> bool { ACTIVE.load(Ordering::SeqCst) }
+
+fn runner_input(job: &mut Value) -> Result<Vec<u8>, String> {
+    let files = job.get_mut("files").ok_or("Missing compilation inputs")?.take();
+    let entries = files.as_array().ok_or("Invalid compilation inputs")?;
+    input_limits::validate_files(entries.iter().map(|f| f["data"].as_str()))?;
+    let mut payload = json!({"engine":job["engine"]});
+    payload["files"] = files;
+    let input = serde_json::to_vec(&payload).map_err(|_| "Invalid compilation inputs")?;
+    if input.len() > input_limits::MAX_TRANSPORT_BYTES {
+        return Err(input_limits::TRANSPORT_ERROR.into());
+    }
+    Ok(input)
+}
 
 fn poll(pair: String, versions: Value) -> Result<String, String> {
     let server = Connection::new(&pair)?;
@@ -54,23 +67,26 @@ fn poll(pair: String, versions: Value) -> Result<String, String> {
     system.refresh_memory();
     let free = system.available_memory() / (1024 * 1024);
     if free < 1536 || !isolation::cool() { return Ok("Waiting for resources".into()); }
-    let response = server.post(json!({"op":"poll","freeMiB":free,"versions":versions}))?;
+    let mut response = server.post(json!({"op":"poll","freeMiB":free,"versions":versions}))?;
+    if response["job"].is_null() { return Ok("Available for builds".into()); }
+    let input = runner_input(&mut response["job"]);
     let job = &response["job"];
-    if job.is_null() { return Ok("Available for builds".into()); }
-    let id = &job["id"];
-    let lease = &job["lease"];
+    let id = job["id"].as_str().ok_or("Missing job ID")?;
+    let lease = job["lease"].as_str().ok_or("Missing job lease")?;
     let beat = json!({"op":"beat","id":id,"lease":lease});
     let mut last = Instant::now();
     let mut lost = false;
-    let input = serde_json::to_vec(&json!({"engine":job["engine"],"files":job["files"]}))
-        .map_err(|_| "Invalid job")?;
-    let result = isolation::execute(input, || {
-        if !active() { return false; }
-        if last.elapsed().as_secs() >= 7 {
-            lost = server.post(beat.clone()).is_err();
-            last = Instant::now();
-        }
-        !lost
+    // Route validation errors through finish without a PDF so rejection is
+    // terminal for this lease and the sandbox is never started.
+    let result = input.and_then(|input| {
+        isolation::execute(input, || {
+            if !active() { return false; }
+            if last.elapsed().as_secs() >= 7 {
+                lost = server.post(beat.clone()).is_err();
+                last = Instant::now();
+            }
+            !lost
+        })
     });
     if !active() || lost {
         let _ = server.post(json!({"op":"pause"}));

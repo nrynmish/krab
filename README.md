@@ -7,7 +7,7 @@ Collaborative LaTeX workspace for a small private team. This repository contains
 Use Node.js 22.18 or later and pnpm 10.28.0. Run from the repository root.
 
 ```sh
-pnpm install --no-frozen-lockfile
+pnpm install --frozen-lockfile
 pnpm build
 pnpm demo
 ```
@@ -16,10 +16,10 @@ Open [KRAB locally](http://127.0.0.1:3840). The demo uses a local identity, SQLi
 
 - Create a blank document or a research article. The entry point is always main.tex.
 - Use the Files toolbar for folders and files. Move a file by changing its path. Supported assets include PNG, JPEG, WebP and PDF files. The UI accepts 1 MB sources and 6 MB assets.
-- Search projects with Ctrl or Cmd + K. Search the editor with Ctrl or Cmd + F. Edits save automatically. Wait for **Saved** before navigating away.
+- Search projects with Ctrl or Cmd + K. Search the editor with Ctrl or Cmd + F. Edits save automatically. Wait for **Saved** before navigating away. If synchronization stops or a file is replaced, copy or download your unsaved draft before closing the tab. Drafts live only in tab memory.
 - Open **Share** as owner to create a single-use Editor or Viewer link. Only send it to the intended collaborator. A link expires after seven days or when revoked. Changing a member's role affects open sessions.
 - Open **Version history** to save a named checkpoint. Restoring replaces the whole file tree and first saves a recovery copy. Owners alone can restore.
-- The source preview estimates article layout. Choose a compiler and use Ctrl or Cmd + Enter for a PDF build. Jobs wait for a paired, opted-in [KRAB Worker](apps/agent/README.md). Open the build panel to cancel a job, read logs or inspect earlier PDFs.
+- The source preview estimates article layout. Choose a compiler and use Ctrl or Cmd + Enter for a PDF build. Build inputs are limited to 48 MiB of source and assets combined. Jobs wait for a paired, opted-in [KRAB Worker](apps/agent/README.md). Open the build panel to cancel a job, read logs or inspect earlier PDFs.
 - The assistant sends a bounded file excerpt, selection and up to four recent exchanges on request. Logs are optional. Review the diff before accepting. A change to the file invalidates a pending proposal. The assistant stays disabled until the server has a key and model list.
 
 ## Run with real identities
@@ -54,6 +54,7 @@ Use NODE_ENV=production with the relevant PostgreSQL and R2 settings for each si
 - `pnpm check` runs TypeScript and Vitest. Set KRAB_TEST_DATABASE_URL only to an isolated test database to include PostgreSQL persistence.
 - `pnpm build` generates the Next.js static export. `pnpm build:all` uses Turborepo.
 - `pnpm smoke` exercises the compiled app, API and WebSockets via jsdom and in-memory streams.
+- `node --import tsx scripts/compiler-smoke.ts` sends a 200-file, 48 MiB coordinator response through Python staging without running TeX.
 - `pnpm exec playwright install chromium` followed by `pnpm e2e` exercises two browser tabs.
 - `python3 -m unittest discover apps/agent/sandbox` tests file staging and launcher options. The CI configuration also checks the Rust worker and provides a manual TeX Live smoke test.
 

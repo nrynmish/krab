@@ -21,10 +21,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
       - run: pnpm smoke
+      - run: node --import tsx scripts/compiler-smoke.ts
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm e2e
   worker:
@@ -33,5 +34,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover apps/agent/sandbox
       - run: rustc --edition=2021 --test apps/agent/src-tauri/src/isolation.rs -o /tmp/krab-tests && /tmp/krab-tests
+      - run: rustc --edition=2021 --test apps/agent/src-tauri/src/input_limits.rs -o /tmp/krab-input-tests && /tmp/krab-input-tests
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
       - run: cargo check --manifest-path apps/agent/src-tauri/Cargo.toml

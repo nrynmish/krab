@@ -54,6 +54,7 @@ import {
   CopyValue,
 } from "./ui";
 import { Editor, type Source, type Status } from "./editor";
+import type { Recovery } from "./recovery";
 import Assistant from "./assistant";
 import Preview from "./preview";
 function resize(e: PointerEvent, side: "left" | "right") {
@@ -76,15 +77,18 @@ function resize(e: PointerEvent, side: "left" | "right") {
 export default function Workspace({
   id,
   client,
+  recovery,
   back,
 }: {
   id: string;
   client: Client;
+  recovery: Recovery;
   back: () => void;
 }) {
   const [p, set] = useState<Project>(),
     [failed, error] = useState(""),
-    [active, select] = useState(""),
+    [active, setActive] = useState(""),
+    [attempt, retry] = useState(0),
     [tabs, tab] = useState<string[]>([]),
     [left, files] = useState(true),
     [right, preview] = useState(true),
@@ -97,6 +101,7 @@ export default function Workspace({
     [target, focus] = useState<FileInfo>(),
     [engine, choose] = useState<Engine>("pdflatex"),
     [history, see] = useState(""),
+    [buildError, setBuildError] = useState(""),
     [key, link] = useState(""),
     [role, grant] = useState<"Viewer" | "Editor">("Editor"),
     [version, restore] = useState(""),
@@ -105,6 +110,9 @@ export default function Workspace({
     [collapsed, fold] = useState<string[]>([]);
   const editor = useRef<Source | null>(null),
     upload = useRef<HTMLInputElement>(null),
+    selected = useRef(""),
+    refreshing = useRef(false),
+    unavailable = useRef(false),
     request = useRef(0),
     stamp = useRef("");
   const file = p?.files.find((f) => f.id === active),
@@ -112,45 +120,68 @@ export default function Workspace({
   const access = p?.members.find((m) => m.id === client.me.id)?.role,
     owner = access === "Owner",
     write = owner || access === "Editor";
-  const ready = status === "Saved" || status === "Read only";
+  const ready =
+    !recovery.draft && (status === "Saved" || status === "Read only");
   const text = useDeferredValue(file === main ? value : main?.text || "");
   const url = "projects/" + id;
   function close() {
     show("");
+    setBuildError("");
     link("");
   }
+  function select(id: string) {
+    selected.current = id;
+    setActive(id);
+  }
   async function refresh(poll = false) {
+    if (poll && (refreshing.current || unavailable.current)) return;
+    refreshing.current = true;
     const ticket = ++request.current;
-    const data = await api<(Project & { stamp: string }) | { unchanged: true }>(
-      url + (poll && stamp.current ? "?since=" + stamp.current : ""),
-    );
-    if (request.current !== ticket || "unchanged" in data) return;
-    stamp.current = data.stamp;
-    set(data);
-    rev((n) => Math.max(n, data.revision));
-    if (!data.files.some((f) => f.id === active)) {
-      const next = data.files.find((f) => f.path === "main.tex")!;
-      select(next.id);
-      tab([next.id]);
-      edit(next.text || "");
+    try {
+      const data = await api<
+        (Project & { stamp: string }) | { unchanged: true }
+      >(url + (poll && stamp.current ? "?since=" + stamp.current : ""));
+      if (request.current !== ticket) return;
+      error("");
+      if ("unchanged" in data) return;
+      stamp.current = data.stamp;
+      set(data);
+      rev((n) => Math.max(n, data.revision));
+      if (!data.files.some((f) => f.id === selected.current)) {
+        const next = data.files.find((f) => f.path === "main.tex")!;
+        select(next.id);
+        tab([next.id]);
+        edit(next.text || "");
+      }
+      return data;
+    } catch (e) {
+      if (request.current !== ticket) return;
+      const failure = e as Error & { status?: number };
+      unavailable.current = [401, 403, 404].includes(failure.status ?? 0);
+      if (!selected.current || unavailable.current) error(failure.message);
+      if (!poll) throw e;
+    } finally {
+      if (request.current === ticket) refreshing.current = false;
     }
-    return data;
   }
   useEffect(() => {
-    const load = () =>
-      refresh(true)
-        .then(() => error(""))
-        .catch((e) => {
-          if (!active || [401, 403, 404].includes(e.status)) error(e.message);
-        });
+    const load = () => void refresh(true);
     load();
     const t = setInterval(load, 3500);
     return () => {
       clearInterval(t);
       request.current++;
+      refreshing.current = false;
     };
-  }, [id, active]);
+  }, [id]);
+  useEffect(() => {
+    // A single invalidation, coalesced with any poll in progress. Do not
+    // request project details for every revision or persistence failure.
+    if (status === "Replaced") void refresh(true);
+  }, [status]);
   async function act(a: Action) {
+    if ((a.op === "restore" || a.op === "remove") && !recovery.canLeave())
+      return;
     const result = await api(url, a);
     const data = await refresh();
     if (result.key) link(result.key);
@@ -160,8 +191,7 @@ export default function Workspace({
     act(a).catch(notify);
   }
   function open(f: FileInfo) {
-    if (f.id !== active && !ready)
-      return notify("Wait for changes to save first.");
+    if (f.id !== active && !recovery.canLeave()) return;
     if (f.kind === "asset") {
       location.assign("/api/download/" + id + "/asset/" + f.id);
       return;
@@ -183,10 +213,13 @@ export default function Workspace({
     screen("source");
   }
   function compile() {
-    if (!write || !ready) return;
+    if (!write || !ready || recovery.draft) return;
     see("");
-    run({ op: "compile", engine });
+    setBuildError("");
     show("builds");
+    act({ op: "compile", engine }).catch((error) => {
+      setBuildError(error.message || "Compile request failed. Try again.");
+    });
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -204,6 +237,75 @@ export default function Workspace({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  function reconnect() {
+    sync("Connecting");
+    retry((n) => n + 1);
+  }
+  const draft = recovery.draft;
+  const sameFile = recovery.matches({
+    user: client.me.id,
+    project: id,
+    file: active,
+  });
+  const replaced = !sameFile || status === "Replaced";
+  if (
+    draft &&
+    (replaced || failed || status === "Unsaved" || status === "Disconnected")
+  )
+    return (
+      <main className="loading">
+        <h2>Unsaved edits to {draft.path}</h2>
+        <p>
+          {failed ||
+            (replaced
+              ? "The file was removed or replaced."
+              : "Your edits have not been confirmed by the server.")}
+        </p>
+        <p>
+          Copy or download this draft before leaving. It is only held in this
+          tab.
+        </p>
+        <textarea
+          aria-label="Unsaved draft"
+          readOnly
+          rows={12}
+          style={{ width: "min(90vw, 700px)" }}
+          value={draft.text}
+        />
+        <button
+          className="primary"
+          onClick={() => {
+            const a = document.createElement("a");
+            a.download = draft.path.split("/").at(-1)!;
+            a.href = URL.createObjectURL(
+              new Blob([draft.text], { type: "text/plain" }),
+            );
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          }}
+        >
+          <Download />
+          Download draft
+        </button>
+        {!failed && !replaced && write && (
+          <button onClick={reconnect}>Retry synchronization</button>
+        )}
+        <button
+          onClick={() => {
+            if (
+              !window.confirm(
+                "Discard this unsaved draft? This cannot be undone.",
+              )
+            )
+              return;
+            recovery.draft = undefined;
+            reconnect();
+          }}
+        >
+          Discard draft
+        </button>
+      </main>
+    );
   if (failed)
     return (
       <div className="loading">
@@ -238,13 +340,7 @@ export default function Workspace({
   return (
     <main className="workspace">
       <header>
-        <button
-          className="home"
-          title="All projects"
-          onClick={() =>
-            ready ? back() : notify("Wait for synchronization before leaving.")
-          }
-        >
+        <button className="home" title="All projects" onClick={back}>
           <Logo compact />
           <ArrowLeft />
         </button>
@@ -253,6 +349,9 @@ export default function Workspace({
           <CloudCheck />
           {status}
         </span>
+        {status === "Disconnected" && (
+          <button onClick={reconnect}>Retry synchronization</button>
+        )}
         <div className="grow" />
         <Avatars people={[client.me, ...peers]} />
         <button title="Share" onClick={() => show("share")}>
@@ -497,6 +596,10 @@ export default function Workspace({
             </button>
           </div>
           <Editor
+            key={attempt}
+            recovery={recovery}
+            user={client.me.id}
+            path={file.path}
             project={id}
             file={file.id}
             editor={editor}
@@ -729,10 +832,11 @@ export default function Workspace({
               Manage workers
             </button>
           )}
-          {!p.builds.length && (
+          {buildError && <p role="alert">{buildError}</p>}
+          {!buildError && !p.builds.length && (
             <p>No builds yet. Compile with a paired TeX Live worker.</p>
           )}
-          {latest?.status === "queued" && (
+          {!buildError && latest?.status === "queued" && (
             <p>Waiting for an available {latest.engine} worker.</p>
           )}
           {p.builds.map((b) => (

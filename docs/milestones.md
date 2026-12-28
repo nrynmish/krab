@@ -1,5 +1,5 @@
 # Verification log
-Foundation increment — workspace layout, CI, role and path contracts, compiler scheduling and lease tests. Connected install, lockfile and hosting trial outstanding. No beta approval.
+Foundation increment — workspace layout, CI, role and path contracts, compiler scheduling and lease tests. At this stage the frozen install and hosting trial were outstanding. No beta approval.
 
 API increment — Fastify injection tests verify private access, revocation, membership, snapshot restore, binary export, mocked streaming AI and fenced builds. Ten independent Yjs documents sent 40 edits through the in-process room with simulated sockets in 784 ms on this machine. Rejoining and reopening SQLite reproduced all edits. This measurement excludes browser and network time. PostgreSQL, R2, OAuth, browser WebSockets and real model calls remain unverified.
 
@@ -9,9 +9,16 @@ Worker increment — Rust isolation policy and opt-in unit tests pass, as do Pyt
 
 Reliability increment — an HTTP upgrade over Node duplex streams exercises real WebSocket framing, edit delivery, reconnect, role changes and revocation. The compiled Next.js export was loaded in jsdom through the Fastify static handler. The smoke test switches project views, opens a project, creates a file, queues compilation, generates an invitation and returns to the dashboard. A project opened in 625 ms in one local run. The archive CLI restored a project and its Yjs state into fresh SQLite storage with no active sessions. Additional tests cover corrupted objects and stale coordinator writes.
 
+## Stabilization milestone 1
+
+- F-01. Repeated restores preserve named snapshots and recovery copies through two compactions and SQLite reopening. Inconsistent or unreadable source history returns 409 before the restore changes the workspace.
+- F-02 through F-04. The compiled app in jsdom with real WebSocket framing blocked Back, dashboard navigation and sign-out while a write was pending. After an injected save failure the client reconnected, persisted one revision and queued a build containing that text. A second failure followed by a remote restore exposed the draft for recovery and left the replacement file unchanged.
+- F-05. An oversized request is rejected before enqueue. The build panel reports the limit. A Fastify poll with 200 files occupied 67,149,841 bytes and staged exactly 50,331,648 bytes in the Python runner. This exercised staging only.
+- Local checks passed with the frozen pnpm lockfile, TypeScript, 37 Vitest tests, the static build, compiled smoke test, five Python tests and five standalone Rust tests. The PostgreSQL case was skipped and the Docker-only Rust case was ignored. The real browser suite could not start its server because binding to loopback was denied.
+
 ## Release gates still open
 
-- The local environment blocked network downloads, socket binding and Chromium startup. Offline validation used npm-cached modules and temporary CodeMirror and Yjs modules from a cached JupyterLab distribution. Local type declarations stood in for unavailable package typings, including Auth.js. No dependency bundles or replacement declarations are checked in. Reinstall with pnpm, check against upstream types and commit reviewed pnpm and Cargo lockfiles before calling the foundation reproducible.
+- The original offline validation used cached dependency substitutes. Milestone 1 used the installed pnpm packages with the generated lockfile. The full desktop crate remains unverified. The Cargo cache lacks reqwest and this environment cannot resolve the crates.io index. Build and test the desktop crate with its real dependencies and review its generated lockfile.
 - Verify Google and GitHub OAuth with real invitees, database recovery on PostgreSQL, R2 object round trips and an authorized free OpenRouter model. Test a disposable deployment, migration, provider quotas, backups and monitoring.
 - Run Playwright and visual checks at different viewport widths and themes. Benchmark ten real browsers, large projects, input latency, rapid role changes, connection failures and slow coordinator wake-up. The current aggregate rewrites the workspace per committed edit. Assess its write and storage costs under actual load.
 - Verify Docker isolation and the full toolchain with BibTeX, Biber, MakeIndex, TikZ and all engines. Test cancellation, sleeping hosts, resource ceilings, malicious input isolation, agent restart and network dropout. Review desktop packaging, installer support, native TeX reuse, pairing persistence, artifact retention and signing.

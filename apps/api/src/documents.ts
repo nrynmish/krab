@@ -15,7 +15,12 @@ import {
 } from "../../../packages/core/src/model";
 import { digest, enqueue, expire, publicBuild, type Job } from "./queue";
 export const token = () => randomBytes(32).toString("base64url");
-type Entry = FileInfo & { base?: string; updates?: string[]; object?: string };
+type Entry = FileInfo & {
+  base?: string;
+  updates?: string[];
+  object?: string;
+  sizeBytes?: number;
+};
 export type RecordProject = {
   id: string;
   name: string;
@@ -47,6 +52,15 @@ export function readDoc(f: Entry) {
   for (const update of [f.base, ...(f.updates ?? [])])
     Y.applyUpdate(doc, Buffer.from(update, "base64"));
   return doc;
+}
+function sourceMatchesHistory(file: Entry) {
+  try {
+    const text = readDoc(file).getText("source");
+    return text.length === file.text?.length && text.toString() === file.text;
+  } catch {
+    // A missing checkpoint or an unreadable update cannot be restored safely.
+    return false;
+  }
 }
 export function entry(path: string, text = ""): Entry {
   requireThat(Buffer.byteLength(text) <= 1000000, 413, "File too large");
@@ -247,6 +261,7 @@ export function change(
   id: string,
   a: Action,
   object?: string,
+  sizes?: ReadonlyMap<string, number>,
 ) {
   const { p, role } = access(s, user, id);
   requireThat(can(role, a.op), 403, "Insufficient permission");
@@ -301,6 +316,11 @@ export function change(
         429,
         "Queue full",
       );
+      // Only backfill immutable object digests measured before this write.
+      // Enqueue rejects any newly introduced asset with an unknown size.
+      if (sizes)
+        for (const file of p.files)
+          if (file.object) file.sizeBytes ??= sizes.get(file.object);
       p.jobs.push(
         enqueue(
           id,
@@ -308,7 +328,12 @@ export function change(
           a.engine,
           p.files
             .filter((f) => f.kind !== "folder")
-            .map(({ path, text, object }) => ({ path, text, object })),
+            .map(({ path, text, object, sizeBytes }) => ({
+              path,
+              text,
+              object,
+              sizeBytes,
+            })),
         ),
       );
       return;
@@ -331,8 +356,21 @@ export function change(
         409,
         "Project changed. Refresh and retry.",
       );
+      // append mutates the update log until compaction. Keep history isolated.
+      const restored = structuredClone(v.files);
+      for (const file of restored) {
+        file.id = randomUUID();
+        if (file.kind !== "source") continue;
+        // Older restores could have appended later edits to the saved log.
+        requireThat(
+          sourceMatchesHistory(file),
+          409,
+          `Inconsistent version history for ${file.path}. Try another version.`,
+        );
+        file.updates ??= [];
+      }
       checkpoint(p, "Before restore");
-      p.files = v.files.map((f) => ({ ...f, id: randomUUID() }));
+      p.files = restored;
       break;
     }
     case "create":
@@ -340,7 +378,13 @@ export function change(
       p.files.push(
         a.kind === "source"
           ? entry(a.path, a.data)
-          : { id: randomUUID(), kind: a.kind, path: a.path, object },
+          : {
+              id: randomUUID(),
+              kind: a.kind,
+              path: a.path,
+              object,
+              sizeBytes: object ? sizes?.get(object) : undefined,
+            },
       );
       break;
     case "remove":

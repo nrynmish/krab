@@ -20,6 +20,7 @@ import { stex } from "@codemirror/legacy-modes/mode/stex";
 import * as Y from "yjs";
 import type { Peer } from "../../../packages/core/src/model";
 import { useUI, notify } from "./ui";
+import type { Recovery } from "./recovery";
 export type Source = {
   read: () => { text: string; from: number; to: number };
   replace: (from: number, to: number, text: string) => void;
@@ -31,6 +32,8 @@ export type Status =
   | "Saved"
   | "Saving"
   | "Reconnecting"
+  | "Unsaved"
+  | "Replaced"
   | "Read only"
   | "Disconnected";
 function pack(bytes: Uint8Array) {
@@ -51,6 +54,9 @@ class Cursor extends WidgetType {
   }
 }
 export function Editor({
+  recovery,
+  user,
+  path,
   project,
   file,
   editor,
@@ -59,6 +65,9 @@ export function Editor({
   onPeers,
   onRevision,
 }: {
+  recovery: Recovery;
+  user: string;
+  path: string;
   project: string;
   file: string;
   editor: MutableRefObject<Source | null>;
@@ -70,16 +79,23 @@ export function Editor({
   const mount = useRef<HTMLDivElement>(null);
   const { font } = useUI();
   useEffect(() => {
+    const identity = { user, project, file };
+    if (!recovery.matches(identity)) {
+      onStatus("Unsaved");
+      return;
+    }
+    const pending = recovery.draft?.updates ?? new Map<number, string>();
     let live = true,
       connected = false,
       writable = false,
       remote = false,
-      seq = 0,
-      retry = 500;
-    let socket: WebSocket,
+      seq = [...pending.keys()].at(-1) ?? 0,
+      retries = 0;
+    let socket: WebSocket | undefined,
       timer: ReturnType<typeof setTimeout>,
+      watchdog: ReturnType<typeof setTimeout>,
+      stable: ReturnType<typeof setTimeout>,
       cursorTimer: ReturnType<typeof setTimeout>;
-    const pending = new Map<number, string>();
     const doc = new Y.Doc(),
       text = doc.getText("source"),
       undo = new Y.UndoManager(text, { trackedOrigins: new Set(["editor"]) });
@@ -95,7 +111,9 @@ export function Editor({
         !connected
           ? "Reconnecting"
           : !writable
-            ? "Read only"
+            ? pending.size
+              ? "Unsaved"
+              : "Read only"
             : pending.size
               ? "Saving"
               : "Saved",
@@ -202,7 +220,14 @@ export function Editor({
       if (origin === "network") return;
       const data = pack(bytes);
       pending.set(++seq, data);
+      recovery.draft = {
+        ...identity,
+        path,
+        updates: pending,
+        text: text.toString(),
+      };
       send({ type: "edit", data, seq });
+      if (pending.size === 1) watch();
       status();
     });
     text.observe(
@@ -260,8 +285,47 @@ export function Editor({
         ),
       });
     }
+    function apply(data: string) {
+      Y.applyUpdate(
+        doc,
+        Uint8Array.from(atob(data), (x) => x.charCodeAt(0)),
+        "network",
+      );
+    }
+    function watch() {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        if (socket) disconnected(socket, 1013);
+      }, 30000);
+    }
+    function disconnected(ws: WebSocket, code: number) {
+      if (!live || socket !== ws) return;
+      socket = undefined;
+      clearTimeout(watchdog);
+      clearTimeout(stable);
+      ws.close();
+      connected = writable = false;
+      view.dispatch({ effects: access.reconfigure(lock(true)) });
+      peers([]);
+      const temporary = [
+        1000, 1001, 1005, 1006, 1011, 1012, 1013, 1014,
+      ].includes(code);
+      if (!temporary || retries >= 5) {
+        onStatus(code === 4004 ? "Replaced" : "Disconnected");
+        notify(
+          temporary
+            ? "Synchronization paused. Retry when the service is available."
+            : code === 4004
+              ? "The file was removed or replaced."
+              : "Access changed or update rejected.",
+        );
+        return;
+      }
+      status();
+      timer = setTimeout(connect, 500 * 2 ** retries++);
+    }
     function connect() {
-      socket = new WebSocket(
+      const ws = new WebSocket(
         (location.protocol === "https:" ? "wss://" : "ws://") +
           location.host +
           "/api/live?project=" +
@@ -269,68 +333,65 @@ export function Editor({
           "&file=" +
           file,
       );
-      socket.onmessage = (e) => {
-        if (!live) return;
+      socket = ws;
+      watch();
+      ws.onmessage = (e) => {
+        if (!live || socket !== ws) return;
         const m = JSON.parse(e.data);
+        if (m.type === "init" && m.user !== user) return disconnected(ws, 4003);
+        if (!connected && m.type !== "init") return;
         if (m.revision) onRevision(m.revision);
         if (m.type === "peers") return peers(m.peers);
-        if (m.type === "ack") pending.delete(m.seq);
-        if (m.data)
-          Y.applyUpdate(
-            doc,
-            Uint8Array.from(atob(m.data), (x) => x.charCodeAt(0)),
-            "network",
-          );
-        if (m.type === "role") {
-          writable = m.role !== "Viewer";
+        if (m.type === "ack" && pending.delete(m.seq)) {
+          if (pending.size) watch();
+          else {
+            recovery.draft = undefined;
+            clearTimeout(watchdog);
+            retries = 0;
+          }
+        }
+        if (m.data) apply(m.data);
+        if (m.type === "role" || m.type === "init") {
+          connected = true;
+          writable = m.role === "Owner" || m.role === "Editor";
           view.dispatch({ effects: access.reconfigure(lock(!writable)) });
         }
         if (m.type === "init") {
-          connected = true;
-          retry = 500;
-          writable = m.role !== "Viewer";
-          view.dispatch({ effects: access.reconfigure(lock(!writable)) });
-          if (writable)
-            pending.forEach((data, seq) => send({ type: "edit", data, seq }));
+          clearTimeout(watchdog);
+          // A successful handshake alone says nothing about persistence.
+          // An outage may accept every connection and fail every save.
+          stable = setTimeout(() => {
+            if (!pending.size) retries = 0;
+          }, 30000);
+          if (writable && pending.size) {
+            pending.forEach((data, seq) => {
+              apply(data);
+              send({ type: "edit", data, seq });
+            });
+            watch();
+          }
           onChange(text.toString());
           cursor();
         }
+        if (writable && recovery.draft) recovery.draft.text = text.toString();
         status();
       };
-      socket.onclose = (e) => {
-        if (!live) return;
-        connected = false;
-        view.dispatch({ effects: access.reconfigure(lock(true)) });
-        peers([]);
-        if (e.code === 4003) {
-          onStatus("Disconnected");
-          notify(
-            "Access changed or update rejected. Copy any unsaved text before reloading.",
-          );
-          return;
-        }
-        status();
-        timer = setTimeout(connect, retry);
-        retry = Math.min(8000, retry * 2);
-      };
+      ws.onclose = (e) => disconnected(ws, e.code);
     }
-    function warn(e: BeforeUnloadEvent) {
-      if (pending.size) e.preventDefault();
-    }
-    window.addEventListener("beforeunload", warn);
     onStatus("Connecting");
     connect();
     return () => {
       live = false;
-      window.removeEventListener("beforeunload", warn);
       clearTimeout(timer);
+      clearTimeout(watchdog);
+      clearTimeout(stable);
       clearTimeout(cursorTimer);
       unsub();
-      socket.close();
+      socket?.close();
       view.destroy();
       doc.destroy();
       editor.current = null;
     };
-  }, [project, file]);
+  }, [project, file, user, recovery]);
   return <div className="code" style={{ fontSize: font }} ref={mount} />;
 }

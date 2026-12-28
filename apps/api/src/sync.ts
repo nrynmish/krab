@@ -19,11 +19,16 @@ type Connection = {
   revision?: number;
   socket: WebSocket;
 };
+class FileReplaced extends Error {}
+function reject(socket: WebSocket, error: unknown) {
+  if (error instanceof FileReplaced) socket.close(4004, "File replaced");
+  else socket.close(4003, "Access denied or update rejected");
+}
 function check(s: Workspace, c: Connection) {
   const me = principal(s, c.cookie);
   const { p, role } = access(s, me.id, c.project);
   const f = p.files.find((f) => f.id === c.file);
-  requireThat(f?.kind === "source", 404);
+  if (f?.kind !== "source") throw new FileReplaced();
   return { p, f, role };
 }
 const message = z.discriminatedUnion("type", [
@@ -56,9 +61,9 @@ export function hub(store: Store) {
           c.revision = p.revision;
           send(c, { type: "revision", revision: p.revision });
         }
-      } catch {
+      } catch (error) {
         connections.delete(c);
-        c.socket.close(4003);
+        reject(c.socket, error);
       }
   }
   function presence(file: string) {
@@ -90,6 +95,7 @@ export function hub(store: Store) {
     connections.add(c);
     send(c, {
       type: "init",
+      user: me.id,
       data: encode(readDoc(f)),
       revision: p.revision,
       role,
@@ -99,7 +105,9 @@ export function hub(store: Store) {
       connections.delete(c);
       presence(file);
     });
+    let failed = false;
     socket.on("message", async (bytes) => {
+      if (failed || !connections.has(c)) return;
       try {
         const m = message.parse(JSON.parse(bytes.toString()));
         check(store.read(), c);
@@ -108,12 +116,28 @@ export function hub(store: Store) {
           presence(file);
           return;
         }
-        const revision = await store.write((s) => {
-          const { p, f, role } = check(s, c);
-          requireThat(role !== "Viewer", 403);
-          append(p, f, m.data);
-          return p.revision;
-        });
+        const revision = await store
+          .write((s) => {
+            // Store writes run serially. A frame already in the queue may
+            // depend on a preceding update that failed to commit.
+            if (failed) throw Error("Earlier update failed");
+            try {
+              const { p, f, role } = check(s, c);
+              requireThat(role !== "Viewer", 403);
+              append(p, f, m.data);
+              return p.revision;
+            } catch (error) {
+              failed = true;
+              reject(socket, error);
+              throw error;
+            }
+          })
+          .catch(() => {
+            if (failed) return;
+            failed = true;
+            socket.close(1013, "Save unavailable. Retry pending edits.");
+          });
+        if (revision === undefined) return;
         for (const other of connections)
           if (other.file === file) other.revision = revision;
         refresh();
@@ -125,8 +149,9 @@ export function hub(store: Store) {
                 ? { type: "ack", seq: m.seq, revision }
                 : { type: "edit", data: m.data, revision },
             );
-      } catch {
-        socket.close(4003, "Update rejected");
+      } catch (error) {
+        failed = true;
+        reject(socket, error);
       }
     });
   }
@@ -163,8 +188,8 @@ export function setupSockets(
           url.searchParams.get("file") || "",
           app.parseCookie(req.headers.cookie || "").krab || "",
         );
-      } catch {
-        client.close(4003);
+      } catch (error) {
+        reject(client, error);
       }
     });
   });

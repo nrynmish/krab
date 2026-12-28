@@ -20,3 +20,9 @@ Use a Docker-managed full TeX Live image and fixed launcher. Existing host binar
 
 ## Recovery and delivery
 The archive command copies one consistent in-memory generation and referenced immutable objects. It omits live credentials and validates object hashes before restoring into an empty destination. A project export includes only current files. The single-writer deployment uses a static web build and one backend to keep session cookies and WebSocket authorization on the same origin. The UI uses custom Tailwind styles and Radix primitives. No separate component registry is required.
+
+## Milestone 1 reliability
+
+Keep saved versions immutable by deep-cloning the restored tree and checking Yjs replay against its text before replacing the workspace. Leave inconsistent legacy history intact for separate recovery. Keep pending editor updates in tab memory, scoped to the signed-in user, project and immutable file ID. This supports bounded replay after a storage failure without retaining private text in browser storage or merging edits into a replacement file.
+
+Keep the runner's 48 MiB aggregate input budget and the agent's 72,000,000-byte response ceiling. Enforce both at the coordinator and worker boundaries. Cache binary lengths as optional metadata so older projects can be measured on demand and v1 manifest hashes remain stable. See [the protocol](docs/protocol.md) for rejection and retry behavior.

@@ -1,5 +1,6 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { protectNavigation, Recovery } from "./recovery";
 import dynamic from "next/dynamic";
 import {
   Search,
@@ -96,45 +97,61 @@ function SignIn({ session, invite }: { session: Session; invite: string }) {
   );
 }
 export default function Home() {
+  const [recovery] = useState(() => new Recovery());
+  const navigation = useRef<ReturnType<typeof protectNavigation> | null>(null);
+  const request = useRef(0);
   const [session, set] = useState<Session>(),
     [id, select] = useState(""),
     [invite, setInvite] = useState(""),
     [error, fail] = useState("");
   const { settings, message } = useUI();
   const load = useCallback(async () => {
+    const ticket = ++request.current;
     const params = new URLSearchParams(location.search),
       key = new URLSearchParams(location.hash.slice(1)).get("invite") || "";
     let data = await api<Session>("session");
+    if (ticket !== request.current || recovery.draft) return;
     if (!data.me && data.demo && !params.has("signedout")) {
       await api("demo", {});
       data = await api("session");
+      if (ticket !== request.current || recovery.draft) return;
     }
     setInvite(key);
     if (data.me && key) {
       try {
         const { id } = await api("accept", { key });
-        history.replaceState(null, "", "/?project=" + id);
+        if (ticket !== request.current || recovery.draft) return;
+        navigation.current?.replace("/?project=" + id);
         data = await api("session");
       } catch (e) {
+        if (ticket !== request.current || recovery.draft) return;
         notify(e);
-        history.replaceState(null, "", "/");
+        navigation.current?.replace("/");
       }
     }
+    if (ticket !== request.current || recovery.draft) return;
     set(data);
     select(new URLSearchParams(location.search).get("project") || "");
-  }, []);
+  }, [recovery]);
   useEffect(() => {
     useUI.setState({
       font: Number(localStorage.getItem("font")) || 14,
       wrap: localStorage.getItem("wrap") !== "false",
     });
-    const refresh = () => load().catch((e) => fail(e.message));
+    const refresh = () => {
+      select(new URLSearchParams(location.search).get("project") || "");
+      load().catch((e) => fail(e.message));
+    };
+    navigation.current = protectNavigation(recovery, refresh);
     refresh();
-    window.addEventListener("popstate", refresh);
-    return () => window.removeEventListener("popstate", refresh);
-  }, [load]);
+    return () => {
+      request.current++;
+      navigation.current?.dispose();
+    };
+  }, [load, recovery]);
   function open(id = "") {
-    history.pushState(null, "", id ? "/?project=" + id : "/");
+    if (!navigation.current?.open(id ? "/?project=" + id : "/")) return;
+    request.current++;
     select(id);
     if (!id) load().catch(notify);
   }
@@ -152,10 +169,20 @@ export default function Home() {
       ) : (
         <>
           {settings && (
-            <Settings client={session} refresh={() => load().catch(notify)} />
+            <Settings
+              client={session}
+              canLeave={recovery.canLeave}
+              refresh={() => load().catch(notify)}
+            />
           )}
           {id ? (
-            <Workspace key={id} id={id} client={session} back={() => open()} />
+            <Workspace
+              key={id}
+              id={id}
+              client={session}
+              recovery={recovery}
+              back={() => open()}
+            />
           ) : (
             <Dashboard client={session} open={open} refresh={load} />
           )}

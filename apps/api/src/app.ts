@@ -15,12 +15,43 @@ import {
   card,
   details,
   change,
+  type RecordProject,
 } from "./documents";
 import { setupSockets } from "./sync";
 import { workerAPI } from "./workers";
 import { aiAPI, type Completion } from "./ai";
 import type { Store, Objects } from "./storage";
-import { digest, expire } from "./queue";
+import { digest, expire, InputBudget } from "./queue";
+
+// Measure legacy assets outside the serialized writer. Read each digest once,
+// but charge it once per path. Enqueue checks the final transaction snapshot.
+async function legacySizes(project: RecordProject, objects: Objects) {
+  const sizes = new Map<string, number>();
+  const budget = new InputBudget();
+  for (const f of project.files) {
+    if (f.kind === "folder") continue;
+    if (!f.object) {
+      budget.add(f.path, Buffer.byteLength(f.text ?? ""));
+      continue;
+    }
+    let size = f.sizeBytes ?? sizes.get(f.object);
+    if (size === undefined) {
+      try {
+        size = (await objects.get(f.object)).length;
+      } catch {
+        throw Object.assign(
+          Error(
+            `Unable to read ${f.path}. Retry the build or upload the asset again.`,
+          ),
+          { statusCode: 503 },
+        );
+      }
+      sizes.set(f.object, size);
+    }
+    budget.add(f.path, size);
+  }
+  return sizes;
+}
 
 export async function api(
   store: Store,
@@ -133,16 +164,24 @@ export async function api(
   app.post<{ Params: { id: string } }>("/api/projects/:id", async (req) => {
     const a = action.parse(req.body),
       id = req.params.id;
-    let object: string | undefined;
+    let object: string | undefined, sizes: Map<string, number> | undefined;
     const s = store.read(),
-      me = principal(s, req.cookies.krab);
-    requireThat(can(access(s, me.id, id).role, a.op), 403);
+      me = principal(s, req.cookies.krab),
+      { p, role } = access(s, me.id, id);
+    requireThat(can(role, a.op), 403);
     if (a.op === "create" && a.kind === "asset") {
       requireThat(a.data);
-      object = await objects.put(Buffer.from(a.data, "base64"));
+      const bytes = Buffer.from(a.data, "base64");
+      object = await objects.put(bytes);
+      sizes = new Map([[object, bytes.length]]);
+    } else if (
+      a.op === "compile" &&
+      p.files.some((f) => f.object && f.sizeBytes === undefined)
+    ) {
+      sizes = await legacySizes(p, objects);
     }
     const key = await store.write((s) =>
-      change(s, principal(s, req.cookies.krab).id, id, a, object),
+      change(s, principal(s, req.cookies.krab).id, id, a, object, sizes),
     );
     room.refresh();
     return { key };

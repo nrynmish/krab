@@ -18,7 +18,8 @@ afterEach(async () => {
 async function setup(ai?: Completion) {
   const dir = mkdtempSync(tmpdir() + "/krab-");
   const db = await store(sqlite(dir + "/db"));
-  const app = await api(db, local(dir), { origin, models: ["test"] }, ai);
+  const objects = local(dir);
+  const app = await api(db, objects, { origin, models: ["test"] }, ai);
   cleanup.push(async () => {
     await app.close();
     rmSync(dir, { force: true, recursive: true });
@@ -44,7 +45,7 @@ async function setup(ai?: Completion) {
       },
     });
   const change = (body: object, key?: string) => call(path, body, key);
-  return { db, dir, p, owner, other, path, call, change, app };
+  return { db, dir, p, owner, other, path, call, change, app, objects };
 }
 it("requires invitations, filters private responses and enforces role changes", async () => {
   const { db, app, path, change, call, other } = await setup();
@@ -89,6 +90,79 @@ it("requires invitations, filters private responses and enforces role changes", 
   expect((await change({ op: "delete" }, other.key)).statusCode).toBe(403);
   await change({ op: "member", id: other.id, role: "Remove" });
   expect((await call(path, undefined, other.key)).statusCode).toBe(404);
+});
+it("refuses oversize uploads at compile time, including projects saved before size tracking", async () => {
+  const { change, db } = await setup();
+  const current = () => db.read().projects[0];
+  // Count every file, even if multiple paths point at the same storage object.
+  const data = Buffer.alloc(5_600_001).toString("base64");
+  for (let i = 0; i < 9; i++) {
+    const response = await change({
+      op: "create",
+      kind: "asset",
+      path: `image-${i}.png`,
+      data,
+      sizeBytes: 1, // Never trust a client-supplied size.
+    });
+    expect(response.statusCode).toBe(200);
+  }
+  const compile = () => change({ op: "compile", engine: "pdflatex" });
+  async function expectRejected() {
+    const response = await compile();
+    expect(response.statusCode).toBe(413);
+    expect(response.json().error).toMatch(/48 MiB.*compress/i);
+    expect(current().jobs).toHaveLength(0);
+  }
+  await expectRejected();
+  expect(current().files.at(-1)?.sizeBytes).toBe(5_600_001);
+  await db.write((s) => {
+    for (const file of s.projects[0].files) delete file.sizeBytes;
+  });
+  await expectRejected();
+  await change({ op: "remove", id: current().files.at(-1)!.id });
+  expect((await compile()).statusCode).toBe(200);
+  expect(current().files.at(-1)?.sizeBytes).toBe(5_600_001);
+  expect(current().jobs[0].status).toBe("queued");
+}, 15000);
+it("reports a missing legacy asset without leaking storage errors or creating a lease", async () => {
+  const { change, db, objects } = await setup();
+  await change({ op: "create", kind: "asset", path: "plot.png", data: "YWJj" });
+  await db.write((s) => {
+    delete s.projects[0].files.at(-1)!.sizeBytes;
+  });
+  objects.get = async () => {
+    throw Error("internal storage details");
+  };
+  const result = await change({ op: "compile", engine: "xelatex" });
+  expect(result.statusCode).toBe(503);
+  expect(result.json().error).toMatch(/plot.png.*upload/i);
+  expect(result.body).not.toContain("internal storage details");
+  expect(db.read().projects[0].jobs).toHaveLength(0);
+});
+it("rechecks authorization when an editor loses access during legacy asset measurement", async () => {
+  const { change, db, other, objects, call } = await setup();
+  const key = (await change({ op: "invite", role: "Editor" })).json().key;
+  expect((await call("/api/accept", { key }, other.key)).statusCode).toBe(200);
+  await change({ op: "create", kind: "asset", path: "plot.png", data: "YWJj" });
+  await db.write((s) => {
+    delete s.projects[0].files.at(-1)!.sizeBytes;
+  });
+  const get = objects.get;
+  let removed = false;
+  objects.get = async (digest) => {
+    const response = await change({
+      op: "member",
+      id: other.id,
+      role: "Remove",
+    });
+    removed = response.statusCode === 200;
+    return get(digest);
+  };
+  const result = await change({ op: "compile", engine: "xelatex" }, other.key);
+  expect(removed).toBe(true);
+  expect(result.statusCode).toBe(404);
+  expect(db.read().projects[0].jobs).toHaveLength(0);
+  expect(db.read().projects[0].files.at(-1)?.sizeBytes).toBeUndefined();
 });
 it("restores snapshots, prevents stale restores and exports binary data", async () => {
   const { change, call, path, p } = await setup();

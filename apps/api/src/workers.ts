@@ -1,7 +1,15 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { engines, requireThat } from "../../../packages/core/src/model";
-import { authorize, claim, digest, expire } from "./queue";
+import {
+  authorize,
+  claim,
+  complete,
+  digest,
+  expire,
+  InputBudget,
+  InputLimitError,
+} from "./queue";
 import type { Workspace } from "./documents";
 import type { Objects, Store } from "./storage";
 const lease = z.object({ id: z.uuid(), lease: z.uuid() });
@@ -82,25 +90,43 @@ export function workerAPI(
       const j = p.jobs.find((j) => j.id === a.id);
       authorize(j, w.id, a.lease);
       if (a.op === "beat") j.until = Date.now() + 30000;
-      else {
-        j.log = a.log;
-        j.status = artifact ? "ready" : "failed";
-        j.artifact = artifact;
-        j.inputs = [];
-        delete j.lease;
-        delete j.until;
-      }
+      else complete(j, a.log, artifact);
     });
     if (!job) return { job: null };
-    const files = await Promise.all(
-      job.inputs.map(async (f) => ({
-        path: f.path,
-        data: (f.object
-          ? await objects.get(f.object)
-          : Buffer.from(f.text ?? "")
-        ).toString("base64"),
-      })),
-    );
+    const current = (s: Workspace) => {
+      const { p, w } = who(s);
+      const live = p.jobs.find((j) => j.id === job.id);
+      authorize(live, w.id, job.lease!);
+      return live;
+    };
+    const files: { path: string; data: string }[] = [];
+    const budget = new InputBudget();
+    // Bound concurrent object reads, including for jobs saved without sizes.
+    // Always measure actual data before encoding it for the worker.
+    const batch = 4;
+    for (let i = 0; i < job.inputs.length; i += batch) {
+      try {
+        const next = await Promise.all(
+          job.inputs.slice(i, i + batch).map(async (f) => {
+            const bytes = f.object
+              ? await objects.get(f.object)
+              : Buffer.from(f.text ?? "");
+            budget.add(f.path, bytes.length);
+            return { path: f.path, data: bytes.toString("base64") };
+          }),
+        );
+        files.push(...next);
+      } catch (error) {
+        const message =
+          error instanceof InputLimitError
+            ? error.message
+            : "Unable to read a compilation input. Check project files and retry the build.";
+        await store.write((s) => complete(current(s), message));
+        return { job: null };
+      }
+      // The lease or credential may have changed during object I/O.
+      current(store.read());
+    }
     return {
       job: {
         id: job.id,

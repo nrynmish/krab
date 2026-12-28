@@ -10,12 +10,22 @@ import sys
 import tempfile
 
 ENGINES = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
+MAX_TRANSPORT_BYTES = 72_000_000
+MAX_INPUT_BYTES = 48 * 1024 * 1024
+INPUT_ERROR = "Compilation inputs exceed 48 MiB. Remove files or compress assets and compile again."
+
+
+def read_job(stream):
+    payload = stream.read(MAX_TRANSPORT_BYTES + 1)
+    if len(payload) > MAX_TRANSPORT_BYTES:
+        raise ValueError("Encoded compilation request exceeds 72 MB. Remove files or compress assets.")
+    return json.loads(payload)
 
 
 def stage(files, root):
-    total = 0
+    remaining = MAX_INPUT_BYTES
     if len(files) > 200:
-        raise ValueError("Too many files")
+        raise ValueError("Remove files to compile at most 200 files.")
     for f in files:
         parts = f["path"].split("/")
         if not all(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_. -]*", p) for p in parts):
@@ -26,10 +36,15 @@ def stage(files, root):
             ".dat", ".png", ".jpeg", ".jpg", ".webp", ".pdf"
         }:
             raise ValueError("Invalid source extension")
-        data = base64.b64decode(f["data"], validate=True)
-        total += len(data)
-        if total > 48 * 1024 * 1024:
-            raise ValueError("Project too large")
+        # Reject obviously oversized files before allocating decoded bytes.
+        # Padding can put equal-length strings on opposite sides of the limit.
+        encoded = f["data"]
+        if len(encoded) > 4 * ((remaining + 2) // 3):
+            raise ValueError(INPUT_ERROR)
+        data = base64.b64decode(encoded, validate=True)
+        remaining -= len(data)
+        if remaining < 0:
+            raise ValueError(INPUT_ERROR)
         dest.parent.mkdir(exist_ok=True, parents=True)
         with dest.open("xb") as out:
             out.write(data)
@@ -61,7 +76,7 @@ def compile_job(job):
 if __name__ == "__main__":
     signal.alarm(120)
     try:
-        print(json.dumps(compile_job(json.load(sys.stdin))))
+        print(json.dumps(compile_job(read_job(sys.stdin.buffer))))
     except subprocess.TimeoutExpired:
         print(json.dumps({"log": "Build timed out"}))
     except Exception as error:
