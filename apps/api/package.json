@@ -1,0 +1,5 @@
+{
+  "name": "@krab/api",
+  "private": true,
+  "type": "module"
+}

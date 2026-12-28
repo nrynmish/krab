@@ -1,0 +1,10 @@
+# KRAB decisions
+
+## A single coordinator for the private beta
+Serve the exported Next.js app, API and WebSocket endpoint on one origin. A single Fastify writer serializes mutations for this small team. Compare the database generation on every write to prevent two writers silently clobbering each other. PostgreSQL holds private workspace metadata, document checkpoints and updates. Use object storage for binary data. Local development can use SQLite and disk. Split hot documents out of the aggregate before scaling horizontally.
+
+## Build protocol v1
+A project editor pairs a worker with a random per-project credential. Only the digest is retained. Workers poll over HTTPS on explicit opt-in with available memory and engine versions. Pulling is the availability signal. Jobs use immutable source snapshots, a SHA-256 manifest digest and a fresh lease for each attempt. A 30 s lease renewed by heartbeat limits the effect of lost connections. Three abandoned attempts fail a build. Completion requires the current worker, project, lease and job. A revision change hides the old preview while retaining history. Worker output is untrusted and served only to members. No fallback to host shell execution.
+
+## Validation
+Run type checks and Vitest before commits. Run browser, database, TeX isolation and provider checks before beta. Keep credentials out of git. Git pushes and external publication are separate decisions.

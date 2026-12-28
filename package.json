@@ -1,0 +1,62 @@
+{
+  "name": "krab",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "tsx apps/api/src/main.ts",
+    "build": "next build apps/web --webpack",
+    "start": "NODE_ENV=production tsx apps/api/src/main.ts",
+    "test": "vitest run tests",
+    "check": "tsc --noEmit && vitest run tests",
+    "e2e": "playwright test",
+    "format": "prettier --write apps packages tests scripts"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.0",
+    "@tailwindcss/postcss": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "next": "16.5.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "lucide-react": "1.84.0",
+    "zustand": "5.1.0",
+    "@fastify/cookie": "11.1.5",
+    "fastify": "5.12.8",
+    "drizzle-orm": "0.45.4",
+    "postgres": "4.1.1",
+    "ws": "8.23.1",
+    "katex": "0.16.47",
+    "zod": "4.6.7",
+    "tsx": "4.23.15",
+    "fast-diff": "1.3.0",
+    "aws4": "1.13.2",
+    "@radix-ui/react-dialog": "1.3.1",
+    "clsx": "2.1.1",
+    "tailwind-merge": "3.7.3",
+    "@auth/core": "^0.41.0",
+    "yjs": "^13.6.27",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.38.1",
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/language": "^6.11.3",
+    "@codemirror/legacy-modes": "^6.5.1",
+    "@codemirror/search": "^6.5.11"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/katex": "0.16.8",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "prettier": "3.10.3",
+    "esbuild": "0.28.2",
+    "turbo": "^2.5.6"
+  }
+}

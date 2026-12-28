@@ -1,0 +1,14 @@
+node_modules/
+.next/
+.turbo/
+.env*
+!.env.example
+.krab/
+*.tsbuildinfo
+target/
+test-results/
+playwright-report/
+out/
+coverage/
+*.log
+apps/web/next-env.d.ts
