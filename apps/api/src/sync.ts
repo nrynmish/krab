@@ -5,12 +5,18 @@ import type { FastifyInstance } from "fastify";
 import type { Store } from "./storage";
 import { principal } from "./identity";
 import { access, append, readDoc, encode, type Workspace } from "./documents";
-import { requireThat, type Peer } from "../../../packages/core/src/model";
+import {
+  requireThat,
+  type Peer,
+  type Role,
+} from "../../../packages/core/src/model";
 type Connection = {
   project: string;
   file: string;
   cookie: string;
   peer: Peer;
+  role?: Role;
+  revision?: number;
   socket: WebSocket;
 };
 function check(s: Workspace, c: Connection) {
@@ -41,7 +47,15 @@ export function hub(store: Store) {
   function refresh() {
     for (const c of connections)
       try {
-        check(store.read(), c);
+        const { p, role } = check(store.read(), c);
+        if (c.role !== role) {
+          c.role = role;
+          send(c, { type: "role", role });
+        }
+        if (c.revision !== p.revision) {
+          c.revision = p.revision;
+          send(c, { type: "revision", revision: p.revision });
+        }
       } catch {
         connections.delete(c);
         c.socket.close(4003);
@@ -63,7 +77,7 @@ export function hub(store: Store) {
     cookie: string,
   ) {
     const me = principal(store.read(), cookie);
-    const c = {
+    const c: Connection = {
       socket,
       project,
       file,
@@ -71,6 +85,8 @@ export function hub(store: Store) {
       peer: { ...me, connection: randomUUID() },
     };
     const { p, f, role } = check(store.read(), c);
+    c.role = role;
+    c.revision = p.revision;
     connections.add(c);
     send(c, {
       type: "init",
@@ -98,6 +114,8 @@ export function hub(store: Store) {
           append(p, f, m.data);
           return p.revision;
         });
+        for (const other of connections)
+          if (other.file === file) other.revision = revision;
         refresh();
         for (const other of connections)
           if (other.file === file)
@@ -128,7 +146,12 @@ export function setupSockets(
   const room = hub(store),
     ws = new WebSocketServer({ noServer: true, maxPayload: 2100000 });
   app.server.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url || "/", origin);
+    let url: URL;
+    try {
+      url = new URL(req.url || "/", origin);
+    } catch {
+      return socket.destroy();
+    }
     if (req.headers.origin !== origin || url.pathname !== "/api/live")
       return socket.destroy();
     ws.handleUpgrade(req, socket, head, (client) => {

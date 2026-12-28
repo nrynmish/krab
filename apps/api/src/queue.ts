@@ -40,6 +40,7 @@ export function expire(jobs: Job[], now = Date.now(), worker?: string) {
       ((j.until ?? 0) <= now || j.worker === worker)
     ) {
       j.status = j.attempts >= 3 ? "failed" : "queued";
+      if (j.status === "failed") j.inputs = [];
       j.log = "Worker disconnected or timed out.";
       delete j.lease;
       delete j.until;

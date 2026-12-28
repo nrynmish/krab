@@ -49,6 +49,8 @@ export function readDoc(f: Entry) {
   return doc;
 }
 export function entry(path: string, text = ""): Entry {
+  requireThat(Buffer.byteLength(text) <= 1000000, 413, "File too large");
+  text = text.replace(/\r\n?/g, "\n");
   const doc = new Y.Doc();
   doc.getText("source").insert(0, text);
   return {
@@ -67,7 +69,13 @@ export function append(p: RecordProject, file: Entry, data: string) {
   const after = encode(doc);
   if (before === after) return false;
   requireThat(after.length < 4000000, 413, "Document too large");
-  file.text = doc.getText("source").toString();
+  const text = doc.getText("source");
+  requireThat(
+    text.toString().length === text.length,
+    400,
+    "Only plain source text is supported",
+  );
+  file.text = text.toString();
   file.updates!.push(data);
   if (file.updates!.length >= 32) {
     file.base = after;
@@ -210,6 +218,11 @@ function validate(files: Entry[]) {
   );
   for (const f of files) {
     pathSchema.parse(f.path);
+    requireThat(
+      f.path.toLowerCase() !== "main.pdf",
+      400,
+      "main.pdf is reserved for build output",
+    );
     if (f.path.includes("/"))
       requireThat(
         files.some(
@@ -303,6 +316,9 @@ export function change(
       const j = p.jobs.find((j) => j.id === a.id);
       requireThat(j && ["running", "queued"].includes(j.status));
       j.status = "cancelled";
+      j.inputs = [];
+      delete j.lease;
+      delete j.until;
       return;
     }
     case "snapshot":

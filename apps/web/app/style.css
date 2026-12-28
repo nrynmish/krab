@@ -1219,3 +1219,20 @@ ins {
     padding: 16px;
   }
 }
+.turn {
+  padding: 10px 0 18px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+.turn b {
+  display: block;
+  margin-bottom: 10px;
+}
+:root[data-theme="dark"] .code .cm-line > span:not(.cursor) {
+  filter: brightness(1.95) saturate(0.6);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .code .cm-line > span:not(.cursor) {
+    filter: brightness(1.95) saturate(0.6);
+  }
+}

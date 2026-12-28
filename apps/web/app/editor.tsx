@@ -185,7 +185,6 @@ export function Editor({
       },
       search: () => {
         openSearchPanel(view);
-        view.focus();
       },
       go: (line) => {
         view.dispatch({
@@ -282,6 +281,10 @@ export function Editor({
             Uint8Array.from(atob(m.data), (x) => x.charCodeAt(0)),
             "network",
           );
+        if (m.type === "role") {
+          writable = m.role !== "Viewer";
+          view.dispatch({ effects: access.reconfigure(lock(!writable)) });
+        }
         if (m.type === "init") {
           connected = true;
           retry = 500;

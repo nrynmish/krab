@@ -123,7 +123,21 @@ it("reassigns when paused and rejects old leases, protects PDFs", async () => {
   const poll = { op: "poll", freeMiB: 2048, versions: { pdflatex: "2026" } };
   const job = (await worker(a, poll)).json().job;
   expect(job.files[0].path).toBe("main.tex");
+  const running = (await call(path)).json();
+  expect(running.workers[0]).toMatchObject({
+    status: "Busy",
+    engines: ["pdflatex"],
+  });
+  expect((await call(path + "?since=" + running.stamp)).json()).toEqual({
+    unchanged: true,
+  });
+  expect(
+    (await worker(a, { op: "beat", id: job.id, lease: job.lease })).statusCode,
+  ).toBe(200);
   await worker(a, { op: "pause" });
+  expect(
+    (await call(path + "?since=" + running.stamp)).json().workers[0].status,
+  ).toBe("Offline");
   const next = (await worker(b, poll)).json().job;
   const finish = { op: "finish", id: job.id, log: "ok", pdf: "JVBERi0xLjQ=" };
   expect((await worker(a, { ...finish, lease: job.lease })).statusCode).toBe(
@@ -224,4 +238,68 @@ it("merges 10 concurrent authors, compacts after 32 updates, reconnects and reco
   expect(file.updates).toHaveLength(8);
   expect(readDoc(file).getText("source").toString()).toBe(text);
   await recovery.close();
+});
+
+it("upgrades WebSocket connections, delivers edits and restores room state on reconnect", async () => {
+  const { p, app, owner, other, change, call } = await setup();
+  const { duplexPair } = await import("node:stream");
+  const { WebSocket: Client } = await import("ws");
+  const once = EventEmitter.once;
+  const invitation = await change({ op: "invite", role: "Editor" });
+  await call("/api/accept", { key: invitation.json().key }, other.key);
+  async function connect(cookie: string) {
+    const [client, server] = duplexPair();
+    app.server.emit("connection", server);
+    const socket = new Client(
+      "ws://127.0.0.1:3840/api/live?project=" + p.id + "&file=" + p.files[0].id,
+      {
+        headers: { origin, cookie: "krab=" + cookie },
+        createConnection: (() =>
+          client) as unknown as typeof import("node:net").createConnection,
+      },
+    );
+    const next = (type: string) =>
+      new Promise<any>((resolve, reject) => {
+        const listener = (data: Buffer) => {
+          const m = JSON.parse(data.toString());
+          if (m.type === type) {
+            socket.off("message", listener);
+            resolve(m);
+          }
+        };
+        socket.on("message", listener);
+        socket.once("error", reject);
+      });
+    const init = await next("init");
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(init.data, "base64"));
+    return { doc, socket, next };
+  }
+  const a = await connect(owner.key),
+    b = await connect(other.key);
+  const ack = a.next("ack"),
+    edit = b.next("edit");
+  a.doc.on("update", (data: Uint8Array) =>
+    a.socket.send(
+      JSON.stringify({
+        type: "edit",
+        seq: 1,
+        data: Buffer.from(data).toString("base64"),
+      }),
+    ),
+  );
+  a.doc.getText("source").insert(0, "Hello ");
+  expect((await ack).revision).toBe(2);
+  Y.applyUpdate(b.doc, Buffer.from((await edit).data, "base64"));
+  expect(b.doc.getText("source").toString()).toMatch(/^Hello /);
+  b.socket.terminate();
+  const c = await connect(other.key);
+  expect(c.doc.getText("source").toString()).toMatch(/^Hello /);
+  const viewer = c.next("role");
+  await change({ op: "member", id: other.id, role: "Viewer" });
+  expect((await viewer).role).toBe("Viewer");
+  const closed = once(c.socket, "close");
+  await change({ op: "member", id: other.id, role: "Remove" });
+  expect((await closed)[0]).toBe(4003);
+  a.socket.terminate();
 });

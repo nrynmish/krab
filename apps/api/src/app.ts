@@ -20,7 +20,7 @@ import { setupSockets } from "./sync";
 import { workerAPI } from "./workers";
 import { aiAPI, type Completion } from "./ai";
 import type { Store, Objects } from "./storage";
-import { expire } from "./queue";
+import { digest, expire } from "./queue";
 
 export async function api(
   store: Store,
@@ -34,16 +34,14 @@ export async function api(
     const err = error as Error & { statusCode?: number };
     const status = err instanceof z.ZodError ? 400 : (err.statusCode ?? 500);
     if (status === 500) req.log.error(err);
-    res
-      .status(status)
-      .send({
-        error:
-          status === 500
-            ? "Service unavailable"
-            : err instanceof z.ZodError
-              ? "Check your input"
-              : err.message,
-      });
+    res.status(status).send({
+      error:
+        status === 500
+          ? "Service unavailable"
+          : err instanceof z.ZodError
+            ? "Check your input"
+            : err.message,
+    });
   });
   app.addHook("onRequest", async (req, res) => {
     res
@@ -56,7 +54,7 @@ export async function api(
       requireThat(req.headers.origin === config.origin, 403, "Invalid origin");
   });
   identity(app, store, config);
-  workerAPI(app, store, objects);
+  const workerStatus = workerAPI(app, store, objects);
   aiAPI(app, store, config.models ?? [], complete);
   const room = setupSockets(app, store, config.origin);
   app.get("/api/session", async (req) => {
@@ -112,7 +110,25 @@ export async function api(
   app.get<{ Params: { id: string } }>("/api/projects/:id", async (req) => {
     const s = store.read(),
       me = principal(s, req.cookies.krab);
-    return details(s, me.id, req.params.id);
+    const project = details(s, me.id, req.params.id);
+    project.workers = project.workers.map((w) => ({
+      ...w,
+      ...workerStatus(
+        w.id,
+        project.builds.some((b) => b.worker === w.id && b.status === "running"),
+      ),
+    }));
+    const stamp = digest(
+      JSON.stringify({
+        ...project,
+        files: undefined,
+        excerpt: undefined,
+        builds: project.builds.map((b) => [b.id, b.status, b.worker]),
+      }),
+    );
+    if ((req.query as { since?: string }).since === stamp)
+      return { unchanged: true };
+    return { ...project, stamp };
   });
   app.post<{ Params: { id: string } }>("/api/projects/:id", async (req) => {
     const a = action.parse(req.body),

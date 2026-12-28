@@ -40,6 +40,12 @@ const input = z.object({
   to: z.number().int().nonnegative(),
   edit: z.boolean(),
   logs: z.boolean(),
+  turns: z
+    .array(
+      z.object({ prompt: z.string().max(1000), answer: z.string().max(2500) }),
+    )
+    .max(4)
+    .default([]),
 });
 export function aiAPI(
   app: FastifyInstance,
@@ -85,6 +91,7 @@ export function aiAPI(
       system,
       JSON.stringify({
         prompt: a.prompt,
+        previous: a.turns,
         selection,
         source: text.slice(Math.max(0, a.from - 16000), a.from + 32000),
         log: a.logs ? p.jobs.at(-1)?.log.slice(-4000) : undefined,

@@ -33,10 +33,20 @@ export function workerAPI(
   store: Store,
   objects: Objects,
 ) {
+  const seen = new Map<string, { at: number; engines: string[] }>();
   app.post("/api/worker", async (req) => {
     const a = request.parse(req.body);
     const who = (s: Workspace) => find(s, req.headers.authorization);
     const { p, w } = who(store.read());
+    if (a.op === "pause") seen.delete(w.id);
+    else if (a.op === "poll") {
+      if (a.freeMiB >= 1024)
+        seen.set(w.id, { at: Date.now(), engines: Object.keys(a.versions) });
+      else seen.delete(w.id);
+    } else {
+      const info = seen.get(w.id);
+      if (info) info.at = Date.now();
+    }
     if (
       a.op === "poll" &&
       !p.jobs.some(
@@ -102,4 +112,15 @@ export function workerAPI(
       },
     };
   });
+  return (id: string, running: boolean) => {
+    const info = seen.get(id);
+    if (!info || info.at < Date.now() - 20000) {
+      seen.delete(id);
+      return { status: "Offline" as const };
+    }
+    return {
+      status: running ? ("Busy" as const) : ("Available" as const),
+      engines: info.engines,
+    };
+  };
 }

@@ -18,11 +18,9 @@ import {
   Trash2,
   ChevronDown,
   Command,
-  PanelLeft,
   FileText,
   ArrowUpRight,
   BookOpen,
-  Check,
   Menu,
 } from "lucide-react";
 import type { Client, Card, Action } from "../../../packages/core/src/model";
@@ -216,7 +214,7 @@ function Thumbnail({ p }: { p: Card }) {
               <b>
                 {i + 1} &nbsp; {s.split("}")[0]}
               </b>
-              <p>{s.split("}")[1].split("\\")[0]}</p>
+              <p>{s.split("}")[1]?.split("\\")[0]}</p>
             </section>
           ))}
       </article>

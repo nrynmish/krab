@@ -23,6 +23,7 @@ export default function Assistant({
   canEdit: boolean;
   close: () => void;
 }) {
+  const [turns, remember] = useState<{ prompt: string; answer: string }[]>([]);
   const [answer, set] = useState(""),
     [ask, prompt] = useState(""),
     [model, pick] = useState(models[0]),
@@ -51,6 +52,12 @@ export default function Assistant({
           edit,
           logs,
           prompt: ask,
+          turns: turns
+            .slice(-4)
+            .map((t) => ({
+              prompt: t.prompt.slice(0, 1000),
+              answer: t.answer.slice(0, 2500),
+            })),
           from: input.from,
           to: input.to,
         }),
@@ -76,11 +83,21 @@ export default function Assistant({
           }
           const event = JSON.parse(part);
           if (event.error) throw Error("Model error");
-          output += event.choices?.[0]?.delta?.content || "";
+          const choice = event.choices?.[0];
+          if (choice?.finish_reason && choice.finish_reason !== "stop")
+            throw Error("The model stopped before completing the response.");
+          output += choice?.delta?.content || "";
           set(output);
         }
       }
       if (!complete || !output.trim()) throw Error("Incomplete response");
+      if (!edit) {
+        remember((prev) =>
+          [...prev, { prompt: ask, answer: output }].slice(-4),
+        );
+        set("");
+        prompt("");
+      }
       if (edit)
         propose(
           input.from === input.to
@@ -123,6 +140,12 @@ export default function Assistant({
               ))}
             </select>
             <div className="response">
+              {turns.map((t, i) => (
+                <div key={i} className="turn">
+                  <b>{t.prompt}</b>
+                  <p>{t.answer}</p>
+                </div>
+              ))}
               {base
                 ? diff(base.text.slice(base.from, base.to), answer).map(
                     ([type, t], i) =>
@@ -135,7 +158,8 @@ export default function Assistant({
                       ),
                   )
                 : answer ||
-                  "Ask about an equation, summarize this file, or select text to revise."}
+                  (!turns.length &&
+                    "Ask about an equation, summarize this file, or select text to revise.")}
             </div>
             {base && (
               <div className="row">
@@ -156,6 +180,11 @@ export default function Assistant({
                   Reject
                 </button>
               </div>
+            )}
+            {!!turns.length && (
+              <button disabled={busy} onClick={() => remember([])}>
+                Clear chat
+              </button>
             )}
             <label>
               <input
@@ -182,8 +211,9 @@ export default function Assistant({
               onChange={(e) => prompt(e.target.value)}
             />
             <small>
-              Sends file context and selection to OpenRouter.{" "}
-              {edit && "No selection targets the entire file."}
+              Sends recent chat, file context and selection to OpenRouter.{" "}
+              {edit &&
+                "With no text selected, the proposal covers the whole file."}
             </small>
             {busy ? (
               <button onClick={() => abort.current?.abort()}>Stop</button>

@@ -3,25 +3,23 @@ import { useState } from "react";
 import { Minus, Plus, Download, ExternalLink, FileText } from "lucide-react";
 import type { Build } from "../../../packages/core/src/model";
 function parts(s: string) {
-  return s
-    .split(/(\$[^$]+\$)/)
-    .map((t, i) =>
-      t.startsWith("$") ? (
-        <span
-          key={i}
-          dangerouslySetInnerHTML={{
-            __html: katex.renderToString(t.slice(1, -1), {
-              throwOnError: false,
-              trust: false,
-              maxExpand: 200,
-              maxSize: 8,
-            }),
-          }}
-        />
-      ) : (
-        t.replace(/\\(?:textbf|textit|emph|cite)\{([^}]+)\}/g, "$1")
-      ),
-    );
+  return s.split(/(\$[^$]+\$)/).map((t, i) =>
+    t.startsWith("$") ? (
+      <span
+        key={i}
+        dangerouslySetInnerHTML={{
+          __html: katex.renderToString(t.slice(1, -1), {
+            throwOnError: false,
+            trust: false,
+            maxExpand: 200,
+            maxSize: 8,
+          }),
+        }}
+      />
+    ) : (
+      t.replace(/\\(?:textbf|textit|emph|cite)\{([^}]+)\}/g, "$1")
+    ),
+  );
 }
 function Paper({ text }: { text: string }) {
   const body = (text.split("\\begin{document}")[1] ?? text)

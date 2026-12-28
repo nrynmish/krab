@@ -28,7 +28,6 @@ import {
   Terminal,
   Download,
   File,
-  Copy,
   FolderOpen,
   BookOpen,
   Monitor,
@@ -101,11 +100,13 @@ export default function Workspace({
     [key, link] = useState(""),
     [role, grant] = useState<"Viewer" | "Editor">("Editor"),
     [version, restore] = useState(""),
+    [restoreRevision, confirmRevision] = useState(0),
     [mobile, screen] = useState("source"),
     [collapsed, fold] = useState<string[]>([]);
   const editor = useRef<Source | null>(null),
     upload = useRef<HTMLInputElement>(null),
-    request = useRef(0);
+    request = useRef(0),
+    stamp = useRef("");
   const file = p?.files.find((f) => f.id === active),
     main = p?.files.find((f) => f.path === "main.tex");
   const access = p?.members.find((m) => m.id === client.me.id)?.role,
@@ -118,10 +119,13 @@ export default function Workspace({
     show("");
     link("");
   }
-  async function refresh() {
+  async function refresh(poll = false) {
     const ticket = ++request.current;
-    const data = await api<Project>(url);
-    if (request.current !== ticket) return;
+    const data = await api<(Project & { stamp: string }) | { unchanged: true }>(
+      url + (poll && stamp.current ? "?since=" + stamp.current : ""),
+    );
+    if (request.current !== ticket || "unchanged" in data) return;
+    stamp.current = data.stamp;
     set(data);
     rev((n) => Math.max(n, data.revision));
     if (!data.files.some((f) => f.id === active)) {
@@ -133,7 +137,12 @@ export default function Workspace({
     return data;
   }
   useEffect(() => {
-    const load = () => refresh().catch((e) => error(e.message));
+    const load = () =>
+      refresh(true)
+        .then(() => error(""))
+        .catch((e) => {
+          if (!active || [401, 403, 404].includes(e.status)) error(e.message);
+        });
     load();
     const t = setInterval(load, 3500);
     return () => {
@@ -661,6 +670,7 @@ export default function Workspace({
                   disabled={!ready}
                   onClick={() => {
                     restore(v.id);
+                    confirmRevision(revision);
                     show("restore");
                   }}
                 >
@@ -684,7 +694,9 @@ export default function Workspace({
           label="Restore"
           text="Replace all current files? A copy of the current version will be saved."
           close={close}
-          save={() => act({ op: "restore", id: version, revision })}
+          save={() =>
+            act({ op: "restore", id: version, revision: restoreRevision })
+          }
         />
       )}
       {panel === "citations" && (
@@ -794,7 +806,13 @@ export default function Workspace({
           {key && <CopyValue value={location.origin + "#" + key} />}
           {p.workers.map((w) => (
             <div className="row between" key={w.id}>
-              {w.name} · {w.id.slice(0, 5)}
+              <div>
+                {w.name} · {w.id.slice(0, 5)}
+                <br />
+                <small>
+                  {w.status} {w.engines?.join(", ")}
+                </small>
+              </div>
               {owner && (
                 <button onClick={() => run({ op: "unpair", id: w.id })}>
                   Revoke

@@ -45,7 +45,12 @@ export type Project = Card & {
   builds: Build[];
   versions: { id: string; name: string; revision: number; created: number }[];
   invitations: Invitation[];
-  workers: { id: string; name: string }[];
+  workers: {
+    id: string;
+    name: string;
+    status?: "Offline" | "Available" | "Busy";
+    engines?: string[];
+  }[];
 };
 export type Client = {
   me: Person;
