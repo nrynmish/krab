@@ -11,10 +11,13 @@
     "build": "next build apps/web --webpack",
     "start": "NODE_ENV=production node --import tsx apps/api/src/main.ts",
     "test": "vitest run tests",
+    "smoke": "node --import tsx scripts/smoke.mjs",
     "check": "tsc --noEmit && vitest run tests",
     "e2e": "playwright test",
     "format": "prettier --write apps packages tests scripts",
-    "demo": "KRAB_DEMO=1 node --import tsx apps/api/src/main.ts"
+    "demo": "KRAB_DEMO=1 node --import tsx apps/api/src/main.ts",
+    "archive": "node --import tsx scripts/archive.ts",
+    "build:all": "turbo run build"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",

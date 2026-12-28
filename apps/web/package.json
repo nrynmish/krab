@@ -1,5 +1,8 @@
 {
   "name": "@krab/web",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "build": "next build --webpack"
+  }
 }
