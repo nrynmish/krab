@@ -17,3 +17,6 @@ Until a current worker PDF exists, show an explicitly labelled approximation bas
 
 ## Worker isolation
 Use a Docker-managed full TeX Live image and fixed launcher. Existing host binaries are detected for display only. This adds a Docker prerequisite and leaves native installation reuse open. Restrict builds to main.tex. Use 40% of one core as the conservative ceiling. Use 1 GiB maximum memory and pause at 85 °C on supported Linux thermal zones. The server accepts worker uploads only with live leases. Workers are trusted with source confidentiality and PDF correctness.
+
+## Recovery and delivery
+The archive command copies one consistent in-memory generation and referenced immutable objects. It omits live credentials and validates object hashes before restoring into an empty destination. A project export includes only current files. The single-writer deployment uses a static web build and one backend to keep session cookies and WebSocket authorization on the same origin. The UI uses custom Tailwind styles and Radix primitives. No separate component registry is required.
