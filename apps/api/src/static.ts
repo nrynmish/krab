@@ -13,7 +13,7 @@ export function serve(app: FastifyInstance, root = resolve("apps/web/out")) {
     ".ico": "image/x-icon",
     ".txt": "text/plain",
   };
-  app.get("/*", async (req, res) => {
+  app.get("/*", { logLevel: "warn" }, async (req, res) => {
     const path = resolve(
       root,
       (req.params as { "*": string })["*"] || "index.html",

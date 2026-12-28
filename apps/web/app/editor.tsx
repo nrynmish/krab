@@ -77,7 +77,6 @@ export function Editor({
   onRevision: (n: number) => void;
 }) {
   const mount = useRef<HTMLDivElement>(null);
-  const { font } = useUI();
   useEffect(() => {
     const identity = { user, project, file };
     if (!recovery.matches(identity)) {
@@ -101,7 +100,12 @@ export function Editor({
       undo = new Y.UndoManager(text, { trackedOrigins: new Set(["editor"]) });
     const access = new Compartment(),
       people = new Compartment(),
-      wrap = new Compartment();
+      wrap = new Compartment(),
+      size = new Compartment();
+    // A theme change makes CodeMirror measure lines again. An inherited style
+    // would leave line numbers at their old positions.
+    const fontSize = (px: number) =>
+      EditorView.theme({ "&": { fontSize: px + "px" } });
     const lock = (locked: boolean) => [
       EditorState.readOnly.of(locked),
       EditorView.editable.of(!locked),
@@ -140,6 +144,7 @@ export function Editor({
           StreamLanguage.define(stex),
           syntaxHighlighting(defaultHighlightStyle),
           wrap.of(useUI.getState().wrap ? EditorView.lineWrapping : []),
+          size.of(fontSize(useUI.getState().font)),
           access.of(lock(true)),
           people.of([]),
           keymap.of([
@@ -191,6 +196,8 @@ export function Editor({
         view.dispatch({
           effects: wrap.reconfigure(s.wrap ? EditorView.lineWrapping : []),
         });
+      if (prev.font !== s.font)
+        view.dispatch({ effects: size.reconfigure(fontSize(s.font)) });
     });
     editor.current = {
       read: () => {
@@ -393,5 +400,5 @@ export function Editor({
       editor.current = null;
     };
   }, [project, file, user, recovery]);
-  return <div className="code" style={{ fontSize: font }} ref={mount} />;
+  return <div className="code" ref={mount} />;
 }

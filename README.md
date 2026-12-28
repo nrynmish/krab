@@ -34,6 +34,7 @@ node --env-file=.env --import tsx apps/api/src/main.ts
 2. Configure AUTH_SECRET with a fresh high-entropy value and the ID and secret of each provider. Set FOUNDERS to comma-separated provider identities such as `github:12345678` or `google:1234567890` using verified provider account IDs. Keep KRAB_DEMO unset. Everyone else must enter through an invitation. Different providers create distinct identities.
 3. For AI, set OPENROUTER_KEY and MODELS to a comma-separated allowlist of approved model IDs. For the zero-budget trial choose only free variants. Confirm the providers' privacy practices before sending research data. The coordinator applies 20 requests per user per hour in memory.
 4. For the hosted configuration run `pnpm start` behind HTTPS with WebSocket upgrade and streaming support. Set DATABASE_URL to a dedicated PostgreSQL database. Configure R2_HOST as the S3 endpoint hostname without a scheme, R2_BUCKET as a private bucket, and R2_ACCESS_KEY and R2_SECRET_KEY as bucket-scoped credentials. Local storage is disabled in production. The coordinator creates its metadata table at startup. Run only one instance.
+5. Logs are JSON lines on standard output. Set LOG_LEVEL to change the default of info. Query strings, headers, bodies and database parameters are omitted. Point restart checks at /api/health, which ignores the database, and traffic checks at /api/ready, which returns 503 when the database is unreachable or the coordinator needs a restart. Object storage is not checked.
 
 Read [hosting constraints](docs/hosting.md) and the [milestone report](docs/milestones.md) before considering deployment. There is no live deployment.
 
@@ -55,7 +56,7 @@ Use NODE_ENV=production with the relevant PostgreSQL and R2 settings for each si
 - `pnpm build` generates the Next.js static export. `pnpm build:all` uses Turborepo.
 - `pnpm smoke` exercises the compiled app, API and WebSockets via jsdom and in-memory streams.
 - `node --import tsx scripts/compiler-smoke.ts` sends a 200-file, 48 MiB coordinator response through Python staging without running TeX.
-- `pnpm exec playwright install chromium` followed by `pnpm e2e` exercises two browser tabs.
+- `pnpm exec playwright install chromium` followed by `pnpm e2e` exercises two browser tabs, editor line numbers and the start of Google and GitHub sign-in. No request reaches a provider.
 - `python3 -m unittest discover apps/agent/sandbox` tests file staging and launcher options. The CI configuration also checks the Rust worker and provides a manual TeX Live smoke test.
 
 The web app is in apps/web, the coordinator is in apps/api, the desktop agent is in apps/agent and shared types and validation are in packages/core. See [decisions](DECISIONS.md) and [protocol details](docs/protocol.md).

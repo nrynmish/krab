@@ -20,6 +20,7 @@ import {
 import { setupSockets } from "./sync";
 import { workerAPI } from "./workers";
 import { aiAPI, type Completion } from "./ai";
+import { healthAPI } from "./health";
 import type { Store, Objects } from "./storage";
 import { digest, expire, InputBudget } from "./queue";
 
@@ -59,12 +60,15 @@ export async function api(
   config: Config,
   complete?: Completion,
 ) {
-  const app = Fastify({ bodyLimit: 21000000 });
+  const app = Fastify({
+    bodyLimit: 21000000,
+    logger: config.logger ?? false,
+  });
   await app.register(cookie);
   app.setErrorHandler((error, req, res) => {
     const err = error as Error & { statusCode?: number };
     const status = err instanceof z.ZodError ? 400 : (err.statusCode ?? 500);
-    if (status === 500) req.log.error(err);
+    if (status === 500) req.log.error({ err, req }, "Unhandled request error");
     res.status(status).send({
       error:
         status === 500
@@ -75,15 +79,22 @@ export async function api(
     });
   });
   app.addHook("onRequest", async (req, res) => {
+    // With no-referrer, browsers send "Origin: null" when the OAuth form is
+    // submitted. This keeps the real origin and still hides URLs from others.
     res
       .header("X-Content-Type-Options", "nosniff")
-      .header("Referrer-Policy", "no-referrer")
+      .header("Referrer-Policy", "same-origin")
       .header("X-Frame-Options", "SAMEORIGIN");
     if (req.url.startsWith("/api/"))
       res.header("Cache-Control", "private, no-store");
     if (req.method === "POST" && req.url !== "/api/worker")
       requireThat(req.headers.origin === config.origin, 403, "Invalid origin");
   });
+  // The default handler logs the full URL, including its query string.
+  app.setNotFoundHandler((_req, res) =>
+    res.status(404).send({ error: "Not found" }),
+  );
+  healthAPI(app, store);
   identity(app, store, config);
   const workerStatus = workerAPI(app, store, objects);
   aiAPI(app, store, config.models ?? [], complete);

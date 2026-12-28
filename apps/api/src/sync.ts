@@ -43,7 +43,7 @@ const message = z.discriminatedUnion("type", [
     head: z.number().int().nonnegative(),
   }),
 ]);
-export function hub(store: Store) {
+export function hub(store: Store, report: (error: unknown) => void = () => {}) {
   const connections = new Set<Connection>();
   function send(c: Connection, data: object) {
     if (c.socket.bufferedAmount > 8000000) return c.socket.terminate();
@@ -132,9 +132,10 @@ export function hub(store: Store) {
               throw error;
             }
           })
-          .catch(() => {
+          .catch((error) => {
             if (failed) return;
             failed = true;
+            report(error);
             socket.close(1013, "Save unavailable. Retry pending edits.");
           });
         if (revision === undefined) return;
@@ -168,7 +169,9 @@ export function setupSockets(
   store: Store,
   origin: string,
 ) {
-  const room = hub(store),
+  const room = hub(store, (err) =>
+      app.log.error({ err }, "Unable to save an edit"),
+    ),
     ws = new WebSocketServer({ noServer: true, maxPayload: 2100000 });
   app.server.on("upgrade", (req, socket, head) => {
     let url: URL;

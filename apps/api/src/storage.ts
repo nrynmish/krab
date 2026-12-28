@@ -11,6 +11,7 @@ const initial = (): Workspace => ({ people: [], projects: [], sessions: [] });
 export interface Backend {
   load(): Promise<{ generation: number; data: Workspace }>;
   save(data: Workspace, generation: number): Promise<boolean>;
+  generation(): Promise<number>;
   close(): Promise<void>;
 }
 export function sqlite(path = ":memory:"): Backend {
@@ -37,6 +38,10 @@ export function sqlite(path = ":memory:"): Backend {
           )
           .run(JSON.stringify(data), g).changes === 1
       );
+    },
+    async generation() {
+      const row = db.prepare("SELECT generation FROM workspace WHERE id=1");
+      return Number(row.get()!.generation);
     },
     async close() {
       db.close();
@@ -65,6 +70,12 @@ export function postgresStore(url: string): Backend {
       );
       return rows.length === 1;
     },
+    async generation() {
+      const [r] = await db.execute(
+        sql`SELECT generation FROM krab_workspace WHERE id=1`,
+      );
+      return Number(r.generation);
+    },
     async close() {
       await client.end();
     },
@@ -76,6 +87,15 @@ export async function store(db: Backend) {
   return {
     read: () => data,
     close: () => db.close(),
+    // Take a turn in the write queue. A commit in progress is never stale.
+    verify() {
+      const task = pending.then(async () => {
+        if ((await db.generation()) !== generation)
+          throw Error("Workspace generation changed. Restart coordinator.");
+      });
+      pending = task.catch(() => {});
+      return task;
+    },
     write<T>(fn: (s: Workspace) => T) {
       const task = pending.then(async () => {
         const draft = structuredClone(data);

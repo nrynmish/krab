@@ -36,7 +36,8 @@ async function setup() {
     s.projects.push(project);
     return { owner, viewer, project, file: project.files[0] };
   });
-  const room = hub(db);
+  const report = vi.fn();
+  const room = hub(db, report);
   function join(key = owner.key) {
     const c = new Channel();
     room.join(c as unknown as WebSocket, project.id, file.id, key);
@@ -50,11 +51,12 @@ async function setup() {
   client.getText("source").insert(0, "A");
   client.getText("source").insert(1, "B");
   const current = () => db.read().projects[0];
-  return { backend, db, room, join, owner, viewer, current, edits };
+  return { backend, db, room, join, owner, viewer, current, edits, report };
 }
 
 it("does not ack or broadcast a failed save or dependent frames queued behind it, then commits replay exactly once", async () => {
-  const { backend, db, join, owner, viewer, current, edits } = await setup();
+  const { backend, db, join, owner, viewer, current, edits, report } =
+    await setup();
   try {
     const a = join(),
       b = join(viewer.key);
@@ -67,6 +69,8 @@ it("does not ack or broadcast a failed save or dependent frames queued behind it
     a.submit(edits[1], 2);
     await db.write(() => {});
     expect(a.code).toBe(1013);
+    // One failed save is one report, not one per dependent frame.
+    expect(report).toHaveBeenCalledTimes(1);
     expect(b.code).toBeUndefined();
     expect(a.messages.some((m) => m.type === "ack")).toBe(false);
     expect(b.messages.some((m) => m.type === "edit")).toBe(false);
@@ -94,7 +98,7 @@ it("does not ack or broadcast a failed save or dependent frames queued behind it
 });
 
 it("keeps invalid frames, viewer edits and revoked membership terminal, distinguishing replaced files only for authorized users", async () => {
-  const { db, join, viewer, room, edits, current } = await setup();
+  const { db, join, viewer, room, edits, current, report } = await setup();
   try {
     const invalid = join();
     invalid.emit("message", JSON.stringify({ type: "edit", seq: 1 }));
@@ -114,6 +118,7 @@ it("keeps invalid frames, viewer edits and revoked membership terminal, distingu
     room.refresh();
     expect(member.code).toBe(4003);
     expect(owner.code).toBe(4004);
+    expect(report).not.toHaveBeenCalled();
   } finally {
     await db.close();
   }

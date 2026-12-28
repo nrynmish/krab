@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type {
+  FastifyInstance,
+  FastifyRequest,
+  FastifyServerOptions,
+} from "fastify";
 import { requireThat } from "../../../packages/core/src/model";
 import {
   accept,
@@ -17,6 +21,7 @@ export type Config = {
   secret?: string;
   providers?: string[];
   models?: string[];
+  logger?: FastifyServerOptions["logger"];
 };
 export function principal(s: Workspace, cookie?: string) {
   const session = s.sessions.find(
@@ -165,6 +170,11 @@ export function identity(app: FastifyInstance, store: Store, config: Config) {
         trustHost: true,
         basePath: "/api/auth",
         secret: config.secret,
+        // The default logger prints provider responses to the console.
+        logger: {
+          error: (err) => req.log.error({ err }, "Authentication error"),
+          warn: (code) => req.log.warn({ code }, "Authentication warning"),
+        },
         callbacks: {
           async jwt({ token, account }) {
             if (account)

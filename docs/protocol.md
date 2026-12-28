@@ -4,6 +4,8 @@ The public types and runtime action validation live in [model.ts](../packages/co
 
 | Route | Behavior |
 | --- | --- |
+| GET /api/health | Liveness. Return 200 while the process answers, without touching the database |
+| GET /api/ready | Readiness. Return 200 when the database answers and still matches the coordinator's generation, otherwise 503 |
 | GET /api/session | Return sign-in options and, when authenticated, profile and authorized cards |
 | POST /api/begin | Set a short-lived invitation cookie before OAuth |
 | GET or POST /api/auth/* | Auth.js handlers for Google and GitHub |

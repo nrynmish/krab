@@ -881,8 +881,7 @@ kbd .lucide {
   letter-spacing: 0;
   overflow: auto;
 }
-.code .cm-content,
-.code .cm-gutter {
+.code .cm-content {
   padding-top: 14px;
 }
 .code .cm-gutters {

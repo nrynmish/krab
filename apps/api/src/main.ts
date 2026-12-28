@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { api } from "./app";
 import { storage } from "./config";
 import { openRouter } from "./ai";
+import { logging } from "./logging";
 const env = process.env;
 const prod = env.NODE_ENV === "production";
 const origin = env.ORIGIN || "http://127.0.0.1:3840";
@@ -36,6 +37,7 @@ const app = await api(
     providers,
     founders: env.FOUNDERS?.split(","),
     secret: env.AUTH_SECRET,
+    logger: logging(env.LOG_LEVEL || undefined),
     demo: !prod && env.KRAB_DEMO === "1",
     models: env.OPENROUTER_KEY ? env.MODELS?.split(",") : [],
   },
