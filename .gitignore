@@ -12,3 +12,4 @@ out/
 coverage/
 *.log
 apps/web/next-env.d.ts
+__pycache__/

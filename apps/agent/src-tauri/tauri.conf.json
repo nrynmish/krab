@@ -1,0 +1,21 @@
+{
+  "productName": "KRAB Worker",
+  "version": "0.1.0",
+  "identifier": "org.krab.worker",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "KRAB Worker",
+        "width": 460,
+        "height": 570,
+        "resizable": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'"
+    }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png"] }
+}

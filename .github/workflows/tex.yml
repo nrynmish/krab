@@ -1,0 +1,12 @@
+name: TeX Live smoke test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --pull -t krab-texlive:1 - < apps/agent/sandbox/Dockerfile
+      - run: rustc --edition=2021 --test apps/agent/src-tauri/src/isolation.rs -o /tmp/krab-tests && /tmp/krab-tests --ignored

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>KRAB Worker</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>KRAB <small> / Worker</small></header>
+    <h1 id="status" role="status">Disconnected</h1>
+    <p id="detected"></p>
+    <p>
+      Contribute up to 40% of one CPU core and 1 GiB of memory. Builds run
+      inside Docker with no network access. Keep this app open or minimized.
+    </p>
+    <label for="pair">Project pairing code</label>
+    <input
+      id="pair"
+      type="password"
+      placeholder="Paste from Manage workers"
+      autocomplete="off"
+    />
+    <button id="connect">Contribute</button
+    ><button id="disconnect" disabled>Disconnect</button>
+    <hr />
+    <button id="install">Install managed TeX Live</button>
+    <p>
+      Requires a running Docker engine and several gigabytes of free disk space.
+      The first installation may take a while.
+    </p>
+    <script src="agent.js"></script>
+  </body>
+</html>
