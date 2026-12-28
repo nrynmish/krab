@@ -14,6 +14,7 @@ import { searchKeymap, openSearchPanel } from "@codemirror/search";
 import {
   StreamLanguage,
   syntaxHighlighting,
+  HighlightStyle,
   defaultHighlightStyle,
 } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
@@ -36,6 +37,17 @@ export type Status =
   | "Replaced"
   | "Read only"
   | "Disconnected";
+// The default colors assume white paper. Dark mode tints them by one token.
+const highlight = HighlightStyle.define(
+  defaultHighlightStyle.specs.map((style) =>
+    style.color
+      ? {
+          ...style,
+          color: `color-mix(in oklab, ${style.color} var(--syntax), white)`,
+        }
+      : style,
+  ),
+);
 function pack(bytes: Uint8Array) {
   let s = "";
   for (let i = 0; i < bytes.length; i += 8192)
@@ -142,7 +154,7 @@ export function Editor({
           lineNumbers(),
           highlightActiveLine(),
           StreamLanguage.define(stex),
-          syntaxHighlighting(defaultHighlightStyle),
+          syntaxHighlighting(highlight),
           wrap.of(useUI.getState().wrap ? EditorView.lineWrapping : []),
           size.of(fontSize(useUI.getState().font)),
           access.of(lock(true)),

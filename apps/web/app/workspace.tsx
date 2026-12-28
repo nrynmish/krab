@@ -1,11 +1,5 @@
 "use client";
-import {
-  useDeferredValue,
-  useEffect,
-  useState,
-  useRef,
-  type PointerEvent,
-} from "react";
+import { useDeferredValue, useEffect, useState, useRef } from "react";
 import {
   FileCode,
   FilePlus2,
@@ -24,6 +18,8 @@ import {
   Search,
   Settings,
   CloudCheck,
+  CloudAlert,
+  LoaderCircle,
   ArrowLeft,
   Terminal,
   Download,
@@ -52,28 +48,90 @@ import {
   Modal,
   Avatars,
   CopyValue,
+  Exit,
+  Loading,
+  tip,
 } from "./ui";
 import { Editor, type Source, type Status } from "./editor";
 import type { Recovery } from "./recovery";
 import Assistant from "./assistant";
 import Preview from "./preview";
-function resize(e: PointerEvent, side: "left" | "right") {
-  const container = e.currentTarget.parentElement!;
-  const bounds = container.getBoundingClientRect();
-  function move(e: globalThis.PointerEvent) {
-    const width =
-      side === "left"
-        ? Math.min(365, Math.max(145, e.clientX - bounds.left))
-        : Math.min(bounds.width * 0.6, Math.max(280, bounds.right - e.clientX));
-    container.style.setProperty("--" + side, width + "px");
+const limits = { left: [145, 365], right: [280, Infinity] };
+// The panel sits before the left divider and after the right one.
+function Split({ side }: { side: "left" | "right" }) {
+  const split = useRef<HTMLDivElement>(null);
+  function measure() {
+    const el = split.current!,
+      panel =
+        side === "left" ? el.previousElementSibling : el.nextElementSibling;
+    return {
+      el,
+      container: el.parentElement!,
+      bounds: el.parentElement!.getBoundingClientRect(),
+      width: panel?.getBoundingClientRect().width ?? 0,
+    };
   }
-  document.addEventListener("pointermove", move);
-  document.addEventListener(
-    "pointerup",
-    () => document.removeEventListener("pointermove", move),
-    { once: true },
+  function report() {
+    const { el, bounds, width } = measure();
+    el.ariaValueNow = String(Math.round((width / bounds.width) * 100) || 0);
+  }
+  function resize(width: number) {
+    const { container, bounds } = measure();
+    const [min, max] = limits[side];
+    const limit = side === "right" ? bounds.width * 0.6 : max;
+    container.style.setProperty(
+      "--" + side,
+      Math.min(limit, Math.max(min, width)) + "px",
+    );
+    report();
+  }
+  useEffect(report, []);
+  return (
+    <div
+      ref={split}
+      className="split"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={side === "left" ? "Resize files" : "Resize preview"}
+      tabIndex={0}
+      onPointerDown={(e) => {
+        if (e.button) return;
+        // Capture keeps the drag alive over the PDF frame.
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.dataset.dragging = "";
+      }}
+      onPointerMove={(e) => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        const { bounds } = measure();
+        resize(
+          side === "left" ? e.clientX - bounds.left : bounds.right - e.clientX,
+        );
+      }}
+      onLostPointerCapture={(e) => delete e.currentTarget.dataset.dragging}
+      onDoubleClick={() => {
+        measure().container.style.removeProperty("--" + side);
+        report();
+      }}
+      onKeyDown={(e) => {
+        const step = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        resize(measure().width + (side === "left" ? step : -step));
+      }}
+    />
   );
 }
+// Status is always written beside the dot, so the color is only a hint.
+function Dot({ status }: { status: string }) {
+  return <i className="dot" data-status={status.toLowerCase()} />;
+}
+const tones: Partial<Record<Status, string>> = {
+  Saved: "ok",
+  "Read only": "ok",
+  Connecting: "busy",
+  Saving: "busy",
+  Reconnecting: "busy",
+};
 export default function Workspace({
   id,
   client,
@@ -230,7 +288,8 @@ export default function Workspace({
         }
         if (e.key === "s") {
           e.preventDefault();
-          notify(status === "Saved" ? "All changes saved" : status);
+          if (status === "Saved") notify("All changes saved", "success");
+          else notify(status);
         }
       }
     }
@@ -315,8 +374,7 @@ export default function Workspace({
         </button>
       </div>
     );
-  if (!p || !file || !main)
-    return <div className="loading">Opening project…</div>;
+  if (!p || !file || !main) return <Loading label="Opening project…" />;
   const current = p.builds.find(
     (b) => b.status === "ready" && b.revision === revision,
   );
@@ -340,13 +398,17 @@ export default function Workspace({
   return (
     <main className="workspace">
       <header>
-        <button className="home" title="All projects" onClick={back}>
+        <button className="home" {...tip("All projects")} onClick={back}>
           <Logo compact />
           <ArrowLeft />
         </button>
         <span className="project-name">{p.name}</span>
-        <span className="sync">
-          <CloudCheck />
+        <span className="sync" data-tone={tones[status] ?? "bad"}>
+          <span className="sync-icon">
+            <CloudCheck />
+            <LoaderCircle />
+            <CloudAlert />
+          </span>
           {status}
         </span>
         {status === "Disconnected" && (
@@ -354,21 +416,22 @@ export default function Workspace({
         )}
         <div className="grow" />
         <Avatars people={[client.me, ...peers]} />
-        <button title="Share" onClick={() => show("share")}>
+        <button {...tip("Share")} onClick={() => show("share")}>
           <Users />
           <span>Share</span>
         </button>
-        <button title="Version history" onClick={() => show("versions")}>
+        <button {...tip("Version history")} onClick={() => show("versions")}>
           <History />
         </button>
         <button
-          title="Settings"
+          {...tip("Settings")}
           onClick={() => useUI.setState({ settings: true })}
         >
           <Settings />
         </button>
         <button
-          title="AI assistant"
+          {...tip("AI assistant")}
+          aria-pressed={ai}
           className={ai ? "active" : ""}
           onClick={() => {
             assist(!ai);
@@ -387,7 +450,7 @@ export default function Workspace({
             <Play fill="currentColor" />
             <span>Compile</span>
           </button>
-          <label title="Compiler engine">
+          <label data-tip="Compiler engine">
             <ChevronDown />
             <select
               aria-label="Compiler engine"
@@ -426,14 +489,17 @@ export default function Workspace({
                 <span className="grow" />
                 {write && (
                   <>
-                    <button title="New file" onClick={() => onFile("file")}>
+                    <button {...tip("New file")} onClick={() => onFile("file")}>
                       <FilePlus2 />
                     </button>
-                    <button title="New folder" onClick={() => onFile("folder")}>
+                    <button
+                      {...tip("New folder")}
+                      onClick={() => onFile("folder")}
+                    >
                       <FolderPlus />
                     </button>
                     <button
-                      title="Upload file"
+                      {...tip("Upload file")}
                       onClick={() => upload.current?.click()}
                     >
                       <Upload />
@@ -499,7 +565,7 @@ export default function Workspace({
                       </button>
                       {f !== main && write && (
                         <button
-                          title={"Actions for " + f.path}
+                          {...tip("Actions for " + f.path)}
                           onClick={() => {
                             focus(f);
                             show("move");
@@ -540,12 +606,16 @@ export default function Workspace({
                 Export project
               </a>
             </aside>
-            <div className="split" onPointerDown={(e) => resize(e, "left")} />
+            <Split side="left" />
           </>
         )}
         <section className="source">
           <div className="bar row">
-            <button title="Toggle files" onClick={() => files(!left)}>
+            <button
+              {...tip("Toggle files")}
+              aria-pressed={left}
+              onClick={() => files(!left)}
+            >
               <PanelLeft />
             </button>
             <div className="tabs">
@@ -560,7 +630,9 @@ export default function Workspace({
                         </button>
                         {tabs.length > 1 && (
                           <button
-                            title="Close tab"
+                            className="close"
+                            aria-label={"Close " + f.path}
+                            data-tip="Close tab"
                             disabled={!ready}
                             onClick={() => {
                               if (f === file)
@@ -580,13 +652,14 @@ export default function Workspace({
                 )}
             </div>
             <button
-              title="Find and replace"
+              {...tip("Find and replace")}
               onClick={() => editor.current?.search()}
             >
               <Search />
             </button>
             <button
-              title="Toggle preview"
+              {...tip("Toggle preview")}
+              aria-pressed={right}
               onClick={() => {
                 preview(!right);
                 assist(false);
@@ -609,9 +682,7 @@ export default function Workspace({
             onRevision={(n) => rev((r) => Math.max(r, n))}
           />
         </section>
-        {(right || ai) && (
-          <div className="split" onPointerDown={(e) => resize(e, "right")} />
-        )}
+        {(right || ai) && <Split side="right" />}
         {ai ? (
           <Assistant
             key={file.id}
@@ -629,8 +700,8 @@ export default function Workspace({
         )}
       </div>
       <footer className="row">
-        <button title="Build history" onClick={() => show("builds")}>
-          <Terminal />
+        <button data-tip="Build history" onClick={() => show("builds")}>
+          {latest ? <Dot status={latest.status} /> : <Terminal />}
           {jobs
             ? latest.status
             : latest
@@ -644,288 +715,297 @@ export default function Workspace({
         <span>{access}</span>
         <span>{file.path}</span>
       </footer>
-      {["file", "folder", "move"].includes(panel) && (
-        <Form
-          title={target ? "Rename or move" : "New " + panel}
-          initial={target?.path}
-          close={close}
-          save={async (path) => {
-            const data = await act(
-              target
-                ? { op: "move", id: target.id, path }
-                : {
-                    op: "create",
-                    kind: panel === "folder" ? "folder" : "source",
-                    path,
-                  },
-            );
-            const f = data?.files.find((f) => f.path === path);
-            if (f?.kind === "source") open(f);
-          }}
-        >
-          <small>
-            Use a path like sections/intro.tex inside an existing folder.
-          </small>
-          {target && (
-            <button type="button" onClick={() => show("remove")}>
-              Delete {target.kind}
-            </button>
-          )}
-        </Form>
-      )}
-      {panel === "remove" && target && (
-        <Form
-          title="Delete permanently?"
-          text={"Remove " + target.path + " and all its contents?"}
-          close={close}
-          label="Delete"
-          save={() => act({ op: "remove", id: target.id })}
-        />
-      )}
-      {panel === "share" && (
-        <Modal title="Share project" close={close}>
-          {p.members.map((m) => (
-            <div key={m.id} className="row">
-              <Avatars people={[m]} />
-              {m.name}
-              <div className="grow" />
-              {owner && m.role !== "Owner" ? (
-                <select
-                  value={m.role}
-                  onChange={(e) =>
-                    run({
-                      op: "member",
-                      id: m.id,
-                      role: e.target.value as "Viewer" | "Editor" | "Remove",
-                    })
-                  }
-                >
-                  <option>Editor</option>
-                  <option>Viewer</option>
-                  <option>Remove</option>
-                </select>
-              ) : (
-                m.role
-              )}
-            </div>
-          ))}
-          {owner && (
-            <>
-              <hr />
-              <div className="row">
-                <select
-                  value={role}
-                  onChange={(e) => grant(e.target.value as "Viewer" | "Editor")}
-                >
-                  <option>Editor</option>
-                  <option>Viewer</option>
-                </select>
-                <button
-                  className="primary"
-                  onClick={() => run({ op: "invite", role })}
-                >
-                  <Link2 />
-                  Create link
-                </button>
-              </div>
-              <small>One use · Expires after 7 days</small>
-              {key && <CopyValue value={location.origin + "/#invite=" + key} />}
-              {p.invitations.map((i) => (
-                <div className="row between" key={i.id}>
-                  {i.role} · {new Date(i.expires).toLocaleString()}
-                  <button
-                    onClick={() => {
-                      link("");
-                      run({ op: "revoke", id: i.id });
-                    }}
+      <Exit on={panel}>
+        {["file", "folder", "move"].includes(panel) && (
+          <Form
+            title={target ? "Rename or move" : "New " + panel}
+            initial={target?.path}
+            close={close}
+            save={async (path) => {
+              const data = await act(
+                target
+                  ? { op: "move", id: target.id, path }
+                  : {
+                      op: "create",
+                      kind: panel === "folder" ? "folder" : "source",
+                      path,
+                    },
+              );
+              const f = data?.files.find((f) => f.path === path);
+              if (f?.kind === "source") open(f);
+            }}
+          >
+            <small>
+              Use a path like sections/intro.tex inside an existing folder.
+            </small>
+            {target && (
+              <button type="button" onClick={() => show("remove")}>
+                Delete {target.kind}
+              </button>
+            )}
+          </Form>
+        )}
+        {panel === "remove" && target && (
+          <Form
+            title="Delete permanently?"
+            text={"Remove " + target.path + " and all its contents?"}
+            close={close}
+            label="Delete"
+            save={() => act({ op: "remove", id: target.id })}
+          />
+        )}
+        {panel === "share" && (
+          <Modal title="Share project" close={close}>
+            {p.members.map((m) => (
+              <div key={m.id} className="row">
+                <Avatars people={[m]} />
+                {m.name}
+                <div className="grow" />
+                {owner && m.role !== "Owner" ? (
+                  <select
+                    value={m.role}
+                    onChange={(e) =>
+                      run({
+                        op: "member",
+                        id: m.id,
+                        role: e.target.value as "Viewer" | "Editor" | "Remove",
+                      })
+                    }
                   >
-                    Revoke
-                  </button>
-                </div>
-              ))}
-            </>
-          )}
-        </Modal>
-      )}
-      {panel === "versions" && (
-        <Modal title="Version history" close={close}>
-          {write && (
-            <button
-              className="primary"
-              disabled={!ready}
-              onClick={() => show("save")}
-            >
-              Save version
-            </button>
-          )}
-          {!p.versions.length && <p>No named versions yet.</p>}
-          {p.versions.map((v) => (
-            <div className="row between" key={v.id}>
-              <div>
-                {v.name}
-                <br />
-                <small>
-                  r{v.revision} · {new Date(v.created).toLocaleString()}
-                </small>
-              </div>
-              {owner && (
-                <button
-                  disabled={!ready}
-                  onClick={() => {
-                    restore(v.id);
-                    confirmRevision(revision);
-                    show("restore");
-                  }}
-                >
-                  Restore
-                </button>
-              )}
-            </div>
-          ))}
-        </Modal>
-      )}
-      {panel === "save" && (
-        <Form
-          title="Save version"
-          close={close}
-          save={(name) => act({ op: "snapshot", name })}
-        />
-      )}
-      {panel === "restore" && (
-        <Form
-          title="Restore this version?"
-          label="Restore"
-          text="Replace all current files? A copy of the current version will be saved."
-          close={close}
-          save={() =>
-            act({ op: "restore", id: version, revision: restoreRevision })
-          }
-        />
-      )}
-      {panel === "citations" && (
-        <Modal title="Citations" close={close}>
-          {!refs.length && <p>Add a .bib file to see citation keys.</p>}
-          {refs.map((key, i) => (
-            <button
-              key={i}
-              disabled={!write || !ready}
-              onClick={() => {
-                const sel = editor.current!.read();
-                editor.current!.replace(
-                  sel.from,
-                  sel.to,
-                  "\\cite{" + key + "}",
-                );
-                close();
-              }}
-            >
-              Insert {key}
-            </button>
-          ))}
-        </Modal>
-      )}
-      {panel === "builds" && (
-        <Modal title="Build history" close={close}>
-          {write && (
-            <button className="outline" onClick={() => show("workers")}>
-              <Monitor />
-              Manage workers
-            </button>
-          )}
-          {buildError && <p role="alert">{buildError}</p>}
-          {!buildError && !p.builds.length && (
-            <p>No builds yet. Compile with a paired TeX Live worker.</p>
-          )}
-          {!buildError && latest?.status === "queued" && (
-            <p>Waiting for an available {latest.engine} worker.</p>
-          )}
-          {p.builds.map((b) => (
-            <section className="job" key={b.id}>
-              <div className="row between">
-                <b>
-                  r{b.revision} · {b.engine} · {b.status}
-                </b>
-                {b.artifact ? (
-                  <button
-                    onClick={() => {
-                      see(b.id);
-                      preview(true);
-                      assist(false);
-                      screen("preview");
-                      close();
-                    }}
-                  >
-                    View PDF
-                  </button>
+                    <option>Editor</option>
+                    <option>Viewer</option>
+                    <option>Remove</option>
+                  </select>
                 ) : (
-                  write &&
-                  ["queued", "running"].includes(b.status) && (
-                    <button onClick={() => run({ op: "cancel", id: b.id })}>
-                      Cancel
-                    </button>
-                  )
+                  m.role
                 )}
               </div>
-              <small>
-                {new Date(b.created).toLocaleString()} {b.version}
-              </small>
-              {b.log && (
-                <details>
-                  <summary>Compiler log</summary>
-                  <pre>{b.log}</pre>
-                  {[...b.log.matchAll(/(?:main\.tex:|l\.)(\d+)/g)]
-                    .slice(0, 8)
-                    .map((m, i) => (
-                      <button
-                        key={i}
-                        onClick={() => {
-                          open(main);
-                          close();
-                          setTimeout(() => editor.current?.go(+m[1]), 100);
-                        }}
-                      >
-                        main.tex:{m[1]}
-                      </button>
-                    ))}
-                </details>
-              )}
-            </section>
-          ))}
-        </Modal>
-      )}
-      {panel === "workers" && (
-        <Modal title="Compilation workers" close={close}>
-          <p>
-            Only pair a computer you trust. It will receive project sources for
-            queued builds. Paste this private pairing code into the desktop app.
-          </p>
-          <button
-            className="primary"
-            onClick={() =>
-              run({ op: "pair", name: client.me.name + "’s worker" })
-            }
-          >
-            Pair computer
-          </button>
-          {key && <CopyValue value={location.origin + "#" + key} />}
-          {p.workers.map((w) => (
-            <div className="row between" key={w.id}>
-              <div>
-                {w.name} · {w.id.slice(0, 5)}
-                <br />
-                <small>
-                  {w.status} {w.engines?.join(", ")}
-                </small>
+            ))}
+            {owner && (
+              <>
+                <hr />
+                <div className="row">
+                  <select
+                    value={role}
+                    onChange={(e) =>
+                      grant(e.target.value as "Viewer" | "Editor")
+                    }
+                  >
+                    <option>Editor</option>
+                    <option>Viewer</option>
+                  </select>
+                  <button
+                    className="primary"
+                    onClick={() => run({ op: "invite", role })}
+                  >
+                    <Link2 />
+                    Create link
+                  </button>
+                </div>
+                <small>One use · Expires after 7 days</small>
+                {key && (
+                  <CopyValue value={location.origin + "/#invite=" + key} />
+                )}
+                {p.invitations.map((i) => (
+                  <div className="row between" key={i.id}>
+                    {i.role} · {new Date(i.expires).toLocaleString()}
+                    <button
+                      onClick={() => {
+                        link("");
+                        run({ op: "revoke", id: i.id });
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
+          </Modal>
+        )}
+        {panel === "versions" && (
+          <Modal title="Version history" close={close}>
+            {write && (
+              <button
+                className="primary"
+                disabled={!ready}
+                onClick={() => show("save")}
+              >
+                Save version
+              </button>
+            )}
+            {!p.versions.length && <p>No named versions yet.</p>}
+            {p.versions.map((v) => (
+              <div className="row between" key={v.id}>
+                <div>
+                  {v.name}
+                  <br />
+                  <small>
+                    r{v.revision} · {new Date(v.created).toLocaleString()}
+                  </small>
+                </div>
+                {owner && (
+                  <button
+                    disabled={!ready}
+                    onClick={() => {
+                      restore(v.id);
+                      confirmRevision(revision);
+                      show("restore");
+                    }}
+                  >
+                    Restore
+                  </button>
+                )}
               </div>
-              {owner && (
-                <button onClick={() => run({ op: "unpair", id: w.id })}>
-                  Revoke
-                </button>
-              )}
-            </div>
-          ))}
-        </Modal>
-      )}
+            ))}
+          </Modal>
+        )}
+        {panel === "save" && (
+          <Form
+            title="Save version"
+            close={close}
+            save={(name) => act({ op: "snapshot", name })}
+          />
+        )}
+        {panel === "restore" && (
+          <Form
+            title="Restore this version?"
+            label="Restore"
+            text="Replace all current files? A copy of the current version will be saved."
+            close={close}
+            save={() =>
+              act({ op: "restore", id: version, revision: restoreRevision })
+            }
+          />
+        )}
+        {panel === "citations" && (
+          <Modal title="Citations" close={close}>
+            {!refs.length && <p>Add a .bib file to see citation keys.</p>}
+            {refs.map((key, i) => (
+              <button
+                key={i}
+                disabled={!write || !ready}
+                onClick={() => {
+                  const sel = editor.current!.read();
+                  editor.current!.replace(
+                    sel.from,
+                    sel.to,
+                    "\\cite{" + key + "}",
+                  );
+                  close();
+                }}
+              >
+                Insert {key}
+              </button>
+            ))}
+          </Modal>
+        )}
+        {panel === "builds" && (
+          <Modal title="Build history" close={close}>
+            {write && (
+              <button className="outline" onClick={() => show("workers")}>
+                <Monitor />
+                Manage workers
+              </button>
+            )}
+            {buildError && <p role="alert">{buildError}</p>}
+            {!buildError && !p.builds.length && (
+              <p>No builds yet. Compile with a paired TeX Live worker.</p>
+            )}
+            {!buildError && latest?.status === "queued" && (
+              <p>Waiting for an available {latest.engine} worker.</p>
+            )}
+            {p.builds.map((b) => (
+              <section className="job" key={b.id}>
+                <div className="row between">
+                  <b className="row">
+                    <Dot status={b.status} />r{b.revision} · {b.engine} ·{" "}
+                    {b.status}
+                  </b>
+                  {b.artifact ? (
+                    <button
+                      onClick={() => {
+                        see(b.id);
+                        preview(true);
+                        assist(false);
+                        screen("preview");
+                        close();
+                      }}
+                    >
+                      View PDF
+                    </button>
+                  ) : (
+                    write &&
+                    ["queued", "running"].includes(b.status) && (
+                      <button onClick={() => run({ op: "cancel", id: b.id })}>
+                        Cancel
+                      </button>
+                    )
+                  )}
+                </div>
+                <small>
+                  {new Date(b.created).toLocaleString()} {b.version}
+                </small>
+                {b.log && (
+                  <details>
+                    <summary>Compiler log</summary>
+                    <pre>{b.log}</pre>
+                    {[...b.log.matchAll(/(?:main\.tex:|l\.)(\d+)/g)]
+                      .slice(0, 8)
+                      .map((m, i) => (
+                        <button
+                          key={i}
+                          onClick={() => {
+                            open(main);
+                            close();
+                            setTimeout(() => editor.current?.go(+m[1]), 100);
+                          }}
+                        >
+                          main.tex:{m[1]}
+                        </button>
+                      ))}
+                  </details>
+                )}
+              </section>
+            ))}
+          </Modal>
+        )}
+        {panel === "workers" && (
+          <Modal title="Compilation workers" close={close}>
+            <p>
+              Only pair a computer you trust. It will receive project sources
+              for queued builds. Paste this private pairing code into the
+              desktop app.
+            </p>
+            <button
+              className="primary"
+              onClick={() =>
+                run({ op: "pair", name: client.me.name + "’s worker" })
+              }
+            >
+              Pair computer
+            </button>
+            {key && <CopyValue value={location.origin + "#" + key} />}
+            {p.workers.map((w) => (
+              <div className="row between" key={w.id}>
+                <div>
+                  {w.name} · {w.id.slice(0, 5)}
+                  <br />
+                  <small className="row">
+                    <Dot status={w.status ?? "Offline"} />
+                    {w.status} {w.engines?.join(", ")}
+                  </small>
+                </div>
+                {owner && (
+                  <button onClick={() => run({ op: "unpair", id: w.id })}>
+                    Revoke
+                  </button>
+                )}
+              </div>
+            ))}
+          </Modal>
+        )}
+      </Exit>
     </main>
   );
 }

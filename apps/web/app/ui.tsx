@@ -1,8 +1,29 @@
 "use client";
-import { useState, useEffect } from "react";
+import {
+  createContext,
+  Fragment,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { create } from "zustand";
-import { X, Sun, Moon, Monitor, Check, Copy, LogOut } from "lucide-react";
+import {
+  X,
+  Sun,
+  Moon,
+  Monitor,
+  Check,
+  Copy,
+  LogOut,
+  CircleAlert,
+  CircleCheck,
+  Info,
+  type LucideIcon,
+} from "lucide-react";
 import type { Person, Client } from "../../../packages/core/src/model";
 export async function api<T = any>(url: string, body?: unknown): Promise<T> {
   const res = await fetch(
@@ -22,18 +43,154 @@ export async function api<T = any>(url: string, body?: unknown): Promise<T> {
     });
   return data;
 }
+type Tone = "info" | "success" | "error";
 export const useUI = create<{
   message: string;
+  tone: Tone;
+  theme: string;
   settings: boolean;
   font: number;
   wrap: boolean;
-}>(() => ({ message: "", settings: false, font: 14, wrap: true }));
+}>(() => ({
+  message: "",
+  tone: "info",
+  theme: "",
+  settings: false,
+  font: 14,
+  wrap: true,
+}));
 let timeout: ReturnType<typeof setTimeout>;
-export function notify(e: unknown) {
-  useUI.setState({ message: e instanceof Error ? e.message : String(e) });
+export function notify(
+  e: unknown,
+  tone: Tone = e instanceof Error ? "error" : "info",
+) {
+  useUI.setState({ message: e instanceof Error ? e.message : String(e), tone });
   clearTimeout(timeout);
   timeout = setTimeout(() => useUI.setState({ message: "" }), 4200);
 }
+// Stays mounted so that screen readers announce changes and the last message
+// can fade out.
+export function Toast() {
+  const { message, tone } = useUI();
+  const last = useRef({ message, tone });
+  if (message) last.current = { message, tone };
+  const Icon = { info: Info, success: CircleCheck, error: CircleAlert }[
+    last.current.tone
+  ];
+  return (
+    <div role="status" aria-live="polite">
+      <div
+        className="toast"
+        data-open={!!message || undefined}
+        data-tone={last.current.tone}
+      >
+        <Icon />
+        <span>{last.current.message}</span>
+      </div>
+    </div>
+  );
+}
+export function Loading({ label }: { label?: string }) {
+  return (
+    <div className="loading waiting" role="status">
+      <Logo compact={!!label} />
+      {label && <span>{label}</span>}
+    </div>
+  );
+}
+
+// An icon button needs both an accessible name and a visible hint.
+export const tip = (label: string) => ({
+  "aria-label": label,
+  "data-tip": label,
+});
+// One tooltip serves every [data-tip] element, including those in dialogs.
+export function Tooltips() {
+  const box = useRef<HTMLDivElement>(null);
+  const [{ text, target }, set] = useState<{ text: string; target?: Element }>({
+    text: "",
+  });
+  useLayoutEffect(() => {
+    if (!target || !box.current) return;
+    const { left, top, bottom, width } = target.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: h, style } = box.current;
+    const below = bottom + h + 14 < innerHeight;
+    style.left =
+      Math.max(8, Math.min(left + width / 2 - w / 2, innerWidth - w - 8)) +
+      "px";
+    style.top = (below ? bottom + 7 : top - h - 7) + "px";
+  }, [target, text]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>,
+      hovered: Element | null = null,
+      visible = false,
+      hiddenAt = 0,
+      tabbed = false;
+    function hide() {
+      clearTimeout(timer);
+      if (!visible) return;
+      visible = false;
+      hiddenAt = Date.now();
+      set((last) => ({ text: last.text }));
+    }
+    function show(el: Element) {
+      const text = el.getAttribute("data-tip");
+      if (!text || !el.isConnected || el.ariaExpanded === "true") return;
+      visible = true;
+      set({ text, target: el });
+    }
+    function over(e: PointerEvent) {
+      if (e.pointerType === "touch") return;
+      const el = (e.target as Element).closest("[data-tip]");
+      if (el === hovered) return;
+      hovered = el;
+      hide();
+      // Moving along a toolbar shows the next hint without another wait.
+      if (el)
+        timer = setTimeout(show, Date.now() - hiddenAt < 300 ? 0 : 450, el);
+    }
+    function leave() {
+      hovered = null;
+      hide();
+    }
+    function key(e: KeyboardEvent) {
+      tabbed = e.key === "Tab";
+      hide();
+    }
+    function focus(e: FocusEvent) {
+      hide();
+      const el = (e.target as Element).closest("[data-tip]");
+      if (tabbed && el) show(el);
+    }
+    const root = document.documentElement;
+    document.addEventListener("pointerover", over);
+    document.addEventListener("pointerdown", hide);
+    document.addEventListener("keydown", key);
+    document.addEventListener("focusin", focus);
+    document.addEventListener("scroll", hide, true);
+    root.addEventListener("pointerleave", leave);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("pointerover", over);
+      document.removeEventListener("pointerdown", hide);
+      document.removeEventListener("keydown", key);
+      document.removeEventListener("focusin", focus);
+      document.removeEventListener("scroll", hide, true);
+      root.removeEventListener("pointerleave", leave);
+    };
+  }, []);
+  return (
+    <div
+      ref={box}
+      className="tooltip"
+      aria-hidden
+      data-open={!!target || undefined}
+    >
+      {text}
+    </div>
+  );
+}
+
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <span className="logo">
@@ -55,7 +212,7 @@ export function Avatars({ people }: { people: Person[] }) {
   return (
     <span className="avatars">
       {people.slice(0, 4).map((m, i) => (
-        <span key={m.id + i} className="avatar" title={m.name}>
+        <span key={m.id + i} className="avatar" data-tip={m.name}>
           {m.name
             .split(/\s+/)
             .slice(0, 2)
@@ -70,6 +227,55 @@ export function Avatars({ people }: { people: Person[] }) {
     </span>
   );
 }
+const Presence = createContext({ closing: false, swap: false });
+// Keep the last dialog rendered while it animates out. Closing releases the
+// focus trap and the page at once, so nothing waits for the animation.
+export function Exit({
+  on,
+  children,
+}: {
+  on: string | boolean;
+  children: React.ReactNode;
+}) {
+  const last = useRef({
+    on: "" as string | boolean,
+    children: null as React.ReactNode,
+    key: 0,
+    swap: false,
+    opener: null as Element | null,
+  });
+  const state = last.current;
+  if (on) {
+    if (!state.on) {
+      // A new key discards form values from the previous opening. Read focus
+      // here because autoFocus moves it before effects run.
+      state.key++;
+      state.swap = false;
+      state.opener = document.activeElement;
+    } else if (state.on !== on) state.swap = true;
+    state.children = children;
+  }
+  state.on = on;
+  const open = !!on;
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      const now = document.activeElement;
+      if (now && now !== document.body && !now.closest(".dialog")) return;
+      const opener = last.current.opener;
+      // A menu item is hidden by now. Its trigger sits just before the menu.
+      const target =
+        opener?.closest(".dropdown")?.previousElementSibling ?? opener;
+      if (target instanceof HTMLElement && target.isConnected)
+        target.focus({ preventScroll: true });
+    };
+  }, [open]);
+  return (
+    <Presence.Provider value={{ closing: !open, swap: state.swap }}>
+      <Fragment key={state.key}>{state.children}</Fragment>
+    </Presence.Provider>
+  );
+}
 export function Modal({
   title,
   children,
@@ -79,19 +285,24 @@ export function Modal({
   children: React.ReactNode;
   close: () => void;
 }) {
+  const { closing, swap } = useContext(Presence);
   return (
     <Dialog.Root
-      open
+      open={!closing}
       onOpenChange={(open) => {
         if (!open) close();
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="overlay" />
-        <Dialog.Content className="dialog" aria-describedby={undefined}>
+        <Dialog.Overlay className="overlay" data-swap={swap || undefined} />
+        <Dialog.Content
+          className="dialog"
+          aria-describedby={undefined}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <div className="row between">
             <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close aria-label="Close">
+            <Dialog.Close className="close" aria-label="Close">
               <X />
             </Dialog.Close>
           </div>
@@ -158,6 +369,7 @@ export function Form({
           <button
             className={text ? "danger" : "primary"}
             disabled={busy || (!text && !name.trim())}
+            aria-busy={busy}
           >
             {label}
           </button>
@@ -168,12 +380,17 @@ export function Form({
 }
 export function CopyValue({ value }: { value: string }) {
   const [copied, set] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(set, 1800, false);
+    return () => clearTimeout(timer);
+  }, [copied]);
   return (
     <div className="row">
       <input readOnly onFocus={(e) => e.target.select()} value={value} />
       <button
-        className="outline"
-        title="Copy"
+        className="outline swap"
+        {...tip(copied ? "Copied" : "Copy")}
         onClick={() =>
           navigator.clipboard
             .writeText(value)
@@ -186,30 +403,81 @@ export function CopyValue({ value }: { value: string }) {
     </div>
   );
 }
-export function Theme() {
-  const [theme, set] = useState("system");
-  useEffect(() => set(document.documentElement.dataset.theme || "system"), []);
+export function Segmented({
+  label,
+  options,
+  value,
+  onChange,
+  roll = false,
+}: {
+  label: string;
+  options: { value: string; label: string; Icon: LucideIcon }[];
+  value: string;
+  onChange: (value: string) => void;
+  roll?: boolean;
+}) {
+  // Zero until the first choice, so that icons stay still on page load.
+  const [direction, turn] = useState(0);
+  const index = options.findIndex((o) => o.value === value);
   return (
-    <div className="toggle">
-      {[Sun, Moon, Monitor].map((Icon, i) => {
-        const name = ["light", "dark", "system"][i];
-        return (
-          <button
-            type="button"
-            key={name}
-            title={name + " theme"}
-            aria-pressed={theme === name}
-            onClick={() => {
-              localStorage.setItem("theme", name);
-              document.documentElement.dataset.theme = name;
-              set(name);
-            }}
-          >
-            <Icon />
-          </button>
-        );
-      })}
+    <div
+      className="toggle"
+      role="group"
+      aria-label={label}
+      data-roll={(roll && !!direction) || undefined}
+      style={
+        {
+          "--index": index,
+          "--count": options.length,
+          "--direction": direction,
+        } as CSSProperties
+      }
+    >
+      {index >= 0 && <span className="thumb" />}
+      {options.map(({ value: v, label, Icon }, i) => (
+        <button
+          type="button"
+          key={v}
+          {...tip(label)}
+          aria-pressed={v === value}
+          onClick={() => {
+            if (v === value) return;
+            turn(i > index ? 1 : -1);
+            onChange(v);
+          }}
+        >
+          <Icon />
+        </button>
+      ))}
     </div>
+  );
+}
+const themes = [
+  { value: "light", label: "light theme", Icon: Sun },
+  { value: "dark", label: "dark theme", Icon: Moon },
+  { value: "system", label: "system theme", Icon: Monitor },
+];
+let settled: ReturnType<typeof setTimeout>;
+function setTheme(theme: string) {
+  const root = document.documentElement;
+  // Color tokens only transition while this attribute is present.
+  root.dataset.switching = "";
+  root.dataset.theme = theme;
+  clearTimeout(settled);
+  settled = setTimeout(() => delete root.dataset.switching, 320);
+  localStorage.setItem("theme", theme);
+  useUI.setState({ theme });
+}
+export function Theme() {
+  const theme = useUI((s) => s.theme);
+  return (
+    <Segmented
+      roll
+      label="Theme"
+      options={themes}
+      value={theme}
+      onChange={setTheme}
+    />
   );
 }
 export function Settings({

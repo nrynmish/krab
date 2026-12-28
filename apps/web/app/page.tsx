@@ -22,7 +22,7 @@ import {
   FileText,
   ArrowUpRight,
   BookOpen,
-  Menu,
+  Menu as MenuIcon,
 } from "lucide-react";
 import type { Client, Card, Action } from "../../../packages/core/src/model";
 import {
@@ -35,10 +35,16 @@ import {
   Settings,
   Form,
   Modal,
+  Exit,
+  Loading,
+  Segmented,
+  Toast,
+  Tooltips,
+  tip,
 } from "./ui";
 const Workspace = dynamic(() => import("./workspace"), {
   ssr: false,
-  loading: () => <div className="loading">Opening workspace…</div>,
+  loading: () => <Loading label="Opening project…" />,
 });
 type Session = Client & { demo: boolean };
 function SignIn({ session, invite }: { session: Session; invite: string }) {
@@ -104,7 +110,7 @@ export default function Home() {
     [id, select] = useState(""),
     [invite, setInvite] = useState(""),
     [error, fail] = useState("");
-  const { settings, message } = useUI();
+  const settings = useUI((s) => s.settings);
   const load = useCallback(async () => {
     const ticket = ++request.current;
     const params = new URLSearchParams(location.search),
@@ -137,6 +143,7 @@ export default function Home() {
     useUI.setState({
       font: Number(localStorage.getItem("font")) || 14,
       wrap: localStorage.getItem("wrap") !== "false",
+      theme: document.documentElement.dataset.theme || "system",
     });
     const refresh = () => {
       select(new URLSearchParams(location.search).get("project") || "");
@@ -157,24 +164,25 @@ export default function Home() {
   }
   return (
     <>
-      {message && (
-        <div className="toast" role="status">
-          {message}
-        </div>
-      )}
+      <Toast />
+      <Tooltips />
       {!session ? (
-        <div className="loading">{error || <Logo />}</div>
+        error ? (
+          <div className="loading">{error}</div>
+        ) : (
+          <Loading />
+        )
       ) : !session.me ? (
         <SignIn session={session} invite={invite} />
       ) : (
         <>
-          {settings && (
+          <Exit on={settings}>
             <Settings
               client={session}
               canLeave={recovery.canLeave}
               refresh={() => load().catch(notify)}
             />
-          )}
+          </Exit>
           {id ? (
             <Workspace
               key={id}
@@ -296,7 +304,59 @@ function Diagram({ n }: { n: number }) {
     </svg>
   );
 }
+const views = [
+  { value: "grid", label: "grid view", Icon: LayoutGrid },
+  { value: "list", label: "list view", Icon: List },
+];
 const groups = ["All projects", "Recent", "Starred", "Shared with me"];
+// Always rendered, so that it can animate both ways. Hidden menus are inert.
+function Menu({
+  open,
+  close,
+  children,
+}: {
+  open: boolean;
+  close: () => void;
+  children: React.ReactNode;
+}) {
+  const menu = useRef<HTMLDivElement>(null);
+  const items = () => [
+    ...menu.current!.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ];
+  useEffect(() => {
+    // Follow keyboard users into the menu. Leave focus alone for a pointer.
+    if (open && document.activeElement?.matches(":focus-visible"))
+      items()[0].focus();
+  }, [open]);
+  return (
+    <div
+      ref={menu}
+      className="dropdown"
+      role="menu"
+      data-open={open || undefined}
+      inert={!open}
+      onKeyDown={(e) => {
+        const list = items(),
+          at = list.indexOf(document.activeElement as HTMLElement);
+        const next = {
+          ArrowDown: at + 1,
+          ArrowUp: at - 1,
+          Home: 0,
+          End: -1,
+        }[e.key];
+        if (next !== undefined) {
+          e.preventDefault();
+          list.at(next % list.length)!.focus();
+        } else if (e.key === "Escape" || e.key === "Tab") {
+          (menu.current!.previousElementSibling as HTMLElement).focus();
+          close();
+        }
+      }}
+    >
+      {children}
+    </div>
+  );
+}
 function Dashboard({
   client,
   open,
@@ -308,7 +368,7 @@ function Dashboard({
 }) {
   const [group, setGroup] = useState(0),
     [q, query] = useState(""),
-    [view, setView] = useState("grid"),
+    [view, setView] = useState(() => localStorage.getItem("view") || "grid"),
     [sort, order] = useState("Last edited"),
     [menu, show] = useState(""),
     [modal, dialog] = useState(""),
@@ -318,16 +378,22 @@ function Dashboard({
     [nav, toggle] = useState(false);
   const key = "stars-" + client.me.id;
   useEffect(() => {
-    setView(localStorage.getItem("view") || "grid");
     star(JSON.parse(localStorage.getItem(key) || "[]"));
     function shortcut(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
         document.getElementById("find")?.focus();
       }
-      if (e.key === "Escape") show("");
+      if (e.key === "Escape") {
+        show("");
+        toggle(false);
+      }
     }
-    const close = () => show("");
+    // React also listens on the document, so stopPropagation in the trigger
+    // cannot keep its own click from arriving here.
+    const close = (e: MouseEvent) => {
+      if (!(e.target as Element).closest('[aria-haspopup="menu"]')) show("");
+    };
     document.addEventListener("keydown", shortcut);
     document.addEventListener("click", close);
     return () => {
@@ -356,13 +422,12 @@ function Dashboard({
   };
   return (
     <main className="dash">
-      {nav && (
-        <button
-          className="scrim"
-          onClick={() => toggle(false)}
-          aria-label="Close sidebar"
-        />
-      )}
+      <button
+        className="scrim"
+        data-open={nav || undefined}
+        onClick={() => toggle(false)}
+        aria-label="Close sidebar"
+      />
       <aside className={"sidebar " + (nav ? "visible-nav" : "")}>
         <Logo />
         <div className="caption">Workspace</div>
@@ -403,8 +468,12 @@ function Dashboard({
       </aside>
       <div className="dash-main">
         <header>
-          <button className="mobile" onClick={() => toggle(true)}>
-            <Menu />
+          <button
+            className="mobile"
+            aria-label="Open sidebar"
+            onClick={() => toggle(true)}
+          >
+            <MenuIcon />
           </button>
           <span className="muted">Workspace</span>
           <span className="slash">/</span>
@@ -446,21 +515,15 @@ function Dashboard({
               </select>
               <ChevronDown />
             </label>
-            <div className="toggle">
-              {["grid", "list"].map((v, i) => (
-                <button
-                  title={v + " view"}
-                  key={v}
-                  aria-pressed={view === v}
-                  onClick={() => {
-                    setView(v);
-                    localStorage.setItem("view", v);
-                  }}
-                >
-                  {i ? <List /> : <LayoutGrid />}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              label="View"
+              options={views}
+              value={view}
+              onChange={(v) => {
+                setView(v);
+                localStorage.setItem("view", v);
+              }}
+            />
           </div>
           <div className={"projects " + view}>
             {filtered.map((p) => (
@@ -482,7 +545,8 @@ function Dashboard({
                 <div className="actions">
                   <button
                     className={stars.includes(p.id) ? "starred" : "star"}
-                    title="Star project"
+                    {...tip("Star project")}
+                    aria-pressed={stars.includes(p.id)}
                     onClick={() => {
                       const next = stars.includes(p.id)
                         ? stars.filter((x) => x !== p.id)
@@ -494,39 +558,45 @@ function Dashboard({
                     <Star />
                   </button>
                   <button
-                    title="Project menu"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    {...tip("Project menu")}
+                    aria-haspopup="menu"
+                    aria-expanded={menu === p.id}
+                    onClick={() => {
                       show(menu === p.id ? "" : p.id);
                       choose(p);
                     }}
                   >
                     <Ellipsis />
                   </button>
-                  {menu === p.id && (
-                    <div className="dropdown">
-                      <button onClick={() => open(p.id)}>
-                        <ArrowUpRight />
-                        Open
-                      </button>
-                      <a href={"/api/export/" + p.id}>
-                        <Download />
-                        Export
-                      </a>
-                      {p.members[0].id === client.me.id && (
-                        <>
-                          <button onClick={() => dialog("rename")}>
-                            <Pencil />
-                            Rename
-                          </button>
-                          <button onClick={() => dialog("delete")}>
-                            <Trash2 />
-                            Delete
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
+                  <Menu open={menu === p.id} close={() => show("")}>
+                    <button role="menuitem" onClick={() => open(p.id)}>
+                      <ArrowUpRight />
+                      Open
+                    </button>
+                    <a role="menuitem" href={"/api/export/" + p.id}>
+                      <Download />
+                      Export
+                    </a>
+                    {p.members[0].id === client.me.id && (
+                      <>
+                        <button
+                          role="menuitem"
+                          onClick={() => dialog("rename")}
+                        >
+                          <Pencil />
+                          Rename
+                        </button>
+                        <button
+                          role="menuitem"
+                          className="destructive"
+                          onClick={() => dialog("delete")}
+                        >
+                          <Trash2 />
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </Menu>
                 </div>
               </article>
             ))}
@@ -548,63 +618,65 @@ function Dashboard({
           )}
         </div>
       </div>
-      {modal === "new" && (
-        <Form
-          title="New project"
-          label="Create project"
-          close={close}
-          save={async (name) => {
-            const { id } = await api("projects", { name, template });
-            open(id);
-          }}
-        >
-          <label>
-            Template
-            <select value={template} onChange={(e) => pick(e.target.value)}>
-              <option value="article">Research article</option>
-              <option value="blank">Blank document</option>
-            </select>
-          </label>
-        </Form>
-      )}
-      {modal === "rename" && (
-        <Form
-          title="Rename project"
-          initial={target?.name}
-          close={close}
-          save={(name) => change({ op: "rename", name })}
-        />
-      )}
-      {modal === "delete" && (
-        <Form
-          title="Delete project?"
-          text={
-            "Permanently delete " +
-            target?.name +
-            " and its history for all members?"
-          }
-          label="Delete"
-          close={close}
-          save={() => change({ op: "delete" })}
-        />
-      )}
-      {modal === "guide" && (
-        <Modal title="Quick guide" close={close}>
-          <p>
-            Open a project and edit main.tex. Changes save automatically. Use
-            Share to invite your team.
-          </p>
-          <p>
-            Use ⌘ or Ctrl with K to find projects, F to search a file, and Enter
-            to compile. Pair an opted-in worker from the build panel for full
-            TeX Live output.
-          </p>
-          <p>
-            Save a version before major edits. Owners can restore a version from
-            History.
-          </p>
-        </Modal>
-      )}
+      <Exit on={modal}>
+        {modal === "new" && (
+          <Form
+            title="New project"
+            label="Create project"
+            close={close}
+            save={async (name) => {
+              const { id } = await api("projects", { name, template });
+              open(id);
+            }}
+          >
+            <label>
+              Template
+              <select value={template} onChange={(e) => pick(e.target.value)}>
+                <option value="article">Research article</option>
+                <option value="blank">Blank document</option>
+              </select>
+            </label>
+          </Form>
+        )}
+        {modal === "rename" && (
+          <Form
+            title="Rename project"
+            initial={target?.name}
+            close={close}
+            save={(name) => change({ op: "rename", name })}
+          />
+        )}
+        {modal === "delete" && (
+          <Form
+            title="Delete project?"
+            text={
+              "Permanently delete " +
+              target?.name +
+              " and its history for all members?"
+            }
+            label="Delete"
+            close={close}
+            save={() => change({ op: "delete" })}
+          />
+        )}
+        {modal === "guide" && (
+          <Modal title="Quick guide" close={close}>
+            <p>
+              Open a project and edit main.tex. Changes save automatically. Use
+              Share to invite your team.
+            </p>
+            <p>
+              Use ⌘ or Ctrl with K to find projects, F to search a file, and
+              Enter to compile. Pair an opted-in worker from the build panel for
+              full TeX Live output.
+            </p>
+            <p>
+              Save a version before major edits. Owners can restore a version
+              from History.
+            </p>
+          </Modal>
+        )}
+      </Exit>
     </main>
   );
 }

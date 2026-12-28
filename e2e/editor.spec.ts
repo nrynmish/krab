@@ -19,7 +19,7 @@ for (const zoom of [0.8, 1, 1.25, 2])
     await page.locator(".open-project").first().click();
     await expect(page.locator(".sync")).toHaveText("Saved");
     for (const size of ["12", "14", "20"]) {
-      await page.getByTitle("Settings").click();
+      await page.getByRole("button", { name: "Settings" }).click();
       await page.getByRole("slider").fill(size);
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await expect(page.locator(".cm-editor")).toHaveCSS(

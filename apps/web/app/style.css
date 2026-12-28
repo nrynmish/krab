@@ -1,6 +1,89 @@
 @import "tailwindcss";
 @source "./";
+/* Typed tokens can be interpolated. A theme change animates these values once
+   on the root, so every surface, border and shadow stays in step. */
+@property --panel {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #fff;
+}
+@property --bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #fafafa;
+}
+@property --ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #18181a;
+}
+@property --muted {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #717176;
+}
+@property --line {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #e5e5e7;
+}
+@property --hover {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #f1f1f2;
+}
+@property --active {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ebebec;
+}
+@property --tray {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #efeff0;
+}
+@property --shade {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #18181812;
+}
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #18181a;
+}
+@property --on {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #fff;
+}
+@property --scrim {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #0006;
+}
+@property --good {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #2f7d4f;
+}
+@property --warn {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #a66a00;
+}
+@property --bad {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #b82323;
+}
 :root {
+  /* Hover and press, then menus and themes, then dialogs and panels. */
+  --fast: 140ms;
+  --base: 200ms;
+  --slow: 260ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --panel: #fff;
   --bg: #fafafa;
   --ink: #18181a;
@@ -12,6 +95,10 @@
   --shade: #18181812;
   --accent: #18181a;
   --on: #fff;
+  --scrim: #0006;
+  --good: #2f7d4f;
+  --warn: #a66a00;
+  --bad: #b82323;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -26,6 +113,11 @@
   --shade: #0005;
   --accent: #f8f8fa;
   --on: #18181a;
+  --scrim: #0009;
+  --good: #6cc28d;
+  --warn: #e0a84a;
+  --bad: #f07c7c;
+  --syntax: 50%;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -41,8 +133,48 @@
     --shade: #0005;
     --accent: #f8f8fa;
     --on: #18181a;
+    --scrim: #0009;
+    --good: #6cc28d;
+    --warn: #e0a84a;
+    --bad: #f07c7c;
+    --syntax: 50%;
     color-scheme: dark;
   }
+}
+/* How much of each syntax color remains after tinting it for the theme. */
+@property --syntax {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 100%;
+}
+/* Present only for the moment of a switch, so typing never pays for it. Other
+   transitions pause, or they would trail behind the changing tokens. Text
+   crosses over quickly halfway, because a slow fade would meet its background
+   in the same gray. */
+:root[data-switching] {
+  transition:
+    --panel var(--base) linear,
+    --bg var(--base) linear,
+    --line var(--base) linear,
+    --hover var(--base) linear,
+    --active var(--base) linear,
+    --tray var(--base) linear,
+    --shade var(--base) linear,
+    --accent var(--base) linear,
+    --scrim var(--base) linear,
+    --ink 50ms linear 75ms,
+    --muted 50ms linear 75ms,
+    --on 50ms linear 75ms,
+    --good 50ms linear 75ms,
+    --warn 50ms linear 75ms,
+    --bad 50ms linear 75ms,
+    --syntax 50ms linear 75ms;
+}
+:root[data-switching] :is(*, ::before, ::after) {
+  transition: none;
+}
+:root[data-switching] .thumb {
+  transition: transform var(--base) var(--ease);
 }
 * {
   box-sizing: border-box;
@@ -130,17 +262,69 @@ a {
   padding: 6px 9px;
   white-space: nowrap;
   transition:
-    background 0.12s,
-    color 0.12s;
+    background var(--fast),
+    color var(--fast),
+    border-color var(--fast),
+    box-shadow var(--fast),
+    opacity var(--fast);
 }
 button:hover:not(:disabled),
 a:hover,
 .active {
   background: var(--hover);
 }
+button:active:not(:disabled),
+a:active {
+  background: var(--active);
+}
 button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+button > .lucide {
+  transition: transform var(--fast) var(--ease);
+}
+button[data-tip]:active:not(:disabled) > .lucide {
+  transform: scale(0.9);
+}
+/* The hit target is larger than the mark. The mark turns to confirm intent. */
+button.close {
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  flex: none;
+  color: var(--muted);
+}
+button.close:hover:not(:disabled) {
+  color: var(--ink);
+}
+button.close:hover:not(:disabled) > .lucide {
+  transform: rotate(90deg);
+}
+button.close:active:not(:disabled) > .lucide {
+  transform: rotate(90deg) scale(0.86);
+}
+.dialog > div:first-child .close {
+  margin: -4px -6px -4px 0;
+}
+button[aria-busy="true"] {
+  position: relative;
+  color: transparent;
+  opacity: 1;
+  transition-delay: var(--base);
+}
+button[aria-busy="true"]:after {
+  content: "";
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--on);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation:
+    fade var(--fast) var(--base) backwards,
+    spin 0.8s linear infinite;
 }
 button:focus-visible,
 a:focus-visible,
@@ -161,10 +345,18 @@ button.primary,
 button.primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 86%, var(--panel));
 }
-button.danger,
-button.danger:hover:not(:disabled) {
+button.primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 74%, var(--panel));
+}
+button.danger {
   background: #b82323;
   color: white;
+}
+button.danger:hover:not(:disabled) {
+  background: #a51e1e;
+}
+button.danger:active:not(:disabled) {
+  background: #8f1919;
 }
 button.outline,
 .search,
@@ -184,6 +376,14 @@ textarea,
 select {
   width: 100%;
   min-width: 0;
+}
+input,
+textarea,
+select {
+  transition: border-color var(--fast);
+}
+:is(input:not([type="range"], [type="checkbox"]), textarea, select):hover {
+  border-color: color-mix(in srgb, var(--muted) 45%, var(--line));
 }
 input {
   accent-color: var(--accent);
@@ -220,23 +420,44 @@ input[type="checkbox"] {
   flex: 1;
 }
 .toggle {
+  position: relative;
   gap: 2px;
   padding: 3px;
   background: var(--bg);
 }
+.thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px - (var(--count) - 1) * 2px) / var(--count));
+  border-radius: 5px;
+  background: var(--panel);
+  box-shadow:
+    0 1px 4px var(--shade),
+    0 0 0 1px var(--line);
+  transform: translateX(calc(var(--index) * (100% + 2px)));
+  transition: transform var(--base) var(--ease);
+}
 .toggle button {
+  position: relative;
+  flex: 1;
   height: 28px;
   min-height: 0;
   padding: 0 8px;
   color: var(--muted);
   border-radius: 5px;
 }
-.toggle button[aria-pressed="true"] {
-  background: var(--panel);
-  box-shadow:
-    0 1px 4px var(--shade),
-    0 0 0 1px var(--line);
+.toggle button:hover:not(:disabled) {
   color: var(--ink);
+}
+.toggle button[aria-pressed="true"] {
+  background: none;
+  color: var(--ink);
+}
+/* The icon rolls in with the thumb, from the side the thumb came from. */
+.toggle[data-roll] button[aria-pressed="true"] > .lucide {
+  animation: roll var(--slow) var(--ease);
 }
 .toggle .lucide {
   width: 16px;
@@ -277,6 +498,20 @@ input[type="checkbox"] {
   align-items: center;
   justify-content: center;
   gap: 14px;
+}
+.loading {
+  animation: fade var(--base) var(--ease);
+}
+/* A quick load shows nothing instead of a flash. */
+.loading.waiting {
+  color: var(--muted);
+  font-size: 13px;
+  animation-delay: 180ms;
+  animation-fill-mode: backwards;
+}
+.waiting .logo {
+  color: var(--ink);
+  animation: breathe 1.6s ease-in-out infinite;
 }
 .login {
   background: var(--bg);
@@ -326,6 +561,9 @@ input[type="checkbox"] {
   color: color-mix(in srgb, var(--ink) 76%, var(--panel));
   font-weight: 470;
   font-size: 14px;
+}
+.sidebar button:hover:not(:disabled) {
+  color: var(--ink);
 }
 .sidebar button small {
   margin-left: auto;
@@ -378,6 +616,10 @@ header {
   color: var(--muted);
   opacity: 0.55;
 }
+.content,
+.workspace {
+  animation: fade var(--base) var(--ease);
+}
 .content {
   padding: 46px clamp(30px, 4vw, 76px);
   max-width: 1530px;
@@ -414,6 +656,14 @@ header {
   height: 100%;
   padding: 0;
 }
+.search,
+.sort {
+  transition: border-color var(--fast);
+}
+.search:hover,
+.sort:hover {
+  border-color: color-mix(in srgb, var(--muted) 45%, var(--line));
+}
 .search:focus-within,
 .sort:focus-within {
   border-color: var(--muted);
@@ -426,6 +676,10 @@ kbd {
   padding: 2px 5px;
   border: 1px solid var(--line);
   border-radius: 4px;
+  transition: opacity var(--fast);
+}
+.search:focus-within kbd {
+  opacity: 0;
 }
 kbd .lucide {
   width: 11px;
@@ -456,15 +710,23 @@ kbd .lucide {
   position: relative;
   background: var(--panel);
   box-shadow: 0 2px 3px #12121205;
-  transition: box-shadow 0.18s;
+  /* Stay above the next card until the menu has faded out. */
+  transition:
+    box-shadow var(--base),
+    border-color var(--base),
+    background var(--fast),
+    z-index 0s var(--fast);
 }
 .project:hover {
+  border-color: color-mix(in srgb, var(--muted) 35%, var(--line));
   box-shadow: 0 4px 20px var(--shade);
 }
-.project:has(.dropdown) {
+.project:has(.dropdown[data-open]) {
   z-index: 4;
+  transition-delay: 0s;
 }
-.project button.open-project {
+.project button.open-project,
+.project button.open-project:is(:hover, :active) {
   position: absolute;
   inset: 0;
   background: transparent;
@@ -499,7 +761,7 @@ kbd .lucide {
     serif;
   letter-spacing: 0;
   text-align: justify;
-  transition: transform 0.25s;
+  transition: transform var(--slow) var(--ease);
 }
 .project:hover article {
   transform: translateY(-4px);
@@ -548,12 +810,23 @@ kbd .lucide {
   min-height: 28px;
   color: var(--muted);
 }
+.actions > button:is(:hover, [aria-expanded="true"]) {
+  color: var(--ink);
+}
+.actions > button[aria-expanded="true"] {
+  background: var(--hover);
+}
 .star {
   opacity: 0;
 }
 .project:hover .star,
 .star:focus {
   opacity: 1;
+}
+.actions svg {
+  transition:
+    transform var(--fast) var(--ease),
+    fill var(--fast);
 }
 .starred svg {
   fill: var(--ink);
@@ -569,10 +842,32 @@ kbd .lucide {
   border-radius: 10px;
   background: var(--panel);
   box-shadow: 0 6px 20px var(--shade);
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(-4px) scale(0.97);
+  transform-origin: top right;
+  transition:
+    opacity var(--fast) var(--ease-in),
+    transform var(--fast) var(--ease-in),
+    visibility 0s var(--fast);
+}
+.dropdown[data-open] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--fast) var(--ease),
+    transform var(--base) var(--ease);
 }
 .dropdown > * {
   width: 100%;
   justify-content: start;
+}
+.dropdown > :focus-visible {
+  outline-offset: -2px;
+}
+.dropdown > .destructive {
+  color: var(--bad);
 }
 .list .project {
   display: flex;
@@ -610,12 +905,27 @@ kbd .lucide {
   height: 32px;
 }
 .overlay,
-.scrim {
+.scrim,
+.scrim:is(:hover, :active):not(:disabled) {
   position: fixed;
   inset: 0;
-  background: #0006;
+  background: var(--scrim);
   z-index: 20;
   backdrop-filter: blur(2px);
+}
+.overlay {
+  animation: fade var(--slow) var(--ease);
+}
+/* One dialog replacing another keeps the same backdrop. */
+.overlay[data-swap] {
+  animation: none;
+}
+.overlay[data-state="closed"] {
+  animation: fade-out var(--fast) var(--ease-in) forwards;
+}
+/* A leaving dialog must not catch a click meant for the page. */
+:is(.overlay, .dialog)[data-state="closed"] {
+  pointer-events: none !important;
 }
 .dialog {
   position: fixed;
@@ -631,6 +941,10 @@ kbd .lucide {
   padding: 22px;
   box-shadow: 0 22px 90px #0002;
   z-index: 21;
+  animation: dialog-in var(--slow) var(--ease);
+}
+.dialog[data-state="closed"] {
+  animation: dialog-out var(--fast) var(--ease-in) forwards;
 }
 .dialog,
 .dialog form {
@@ -655,7 +969,17 @@ kbd .lucide {
   position: fixed;
   bottom: 30px;
   left: 50%;
-  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: translate(-50%, 8px);
+  transition:
+    opacity var(--base) var(--ease),
+    transform var(--base) var(--ease),
+    visibility 0s var(--base);
   background: var(--accent);
   color: var(--on);
   padding: 12px 20px;
@@ -663,7 +987,73 @@ kbd .lucide {
   border-radius: 10px;
   box-shadow: 0 8px 35px var(--shade);
   z-index: 100;
+  width: max-content;
   max-width: 90vw;
+}
+.toast[data-open] {
+  visibility: visible;
+  opacity: 1;
+  transform: translate(-50%, 0);
+  transition-delay: 0s;
+}
+/* The toast inverts the theme, so its status colors do too. */
+.toast[data-tone="success"] .lucide {
+  color: color-mix(in srgb, var(--good) 70%, var(--on));
+}
+.toast[data-tone="error"] .lucide {
+  color: color-mix(in srgb, var(--bad) 70%, var(--on));
+}
+.tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 110;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  background: var(--accent);
+  color: var(--on);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-transform: none;
+  box-shadow: 0 4px 14px var(--shade);
+}
+.tooltip[data-open] {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity var(--fast);
+}
+.tooltip:not([data-open]) {
+  transition:
+    opacity var(--fast),
+    visibility 0s var(--fast);
+}
+.tooltip:first-letter {
+  text-transform: uppercase;
+}
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.dot[data-status="ready"],
+.dot[data-status="available"] {
+  background: var(--good);
+}
+.dot[data-status="failed"] {
+  background: var(--bad);
+}
+.dot:is([data-status="queued"], [data-status="running"], [data-status="busy"]) {
+  background: var(--warn);
+}
+.dot:is([data-status="running"], [data-status="busy"]) {
+  animation: breathe 1.4s ease-in-out infinite;
 }
 .workspace {
   height: 100dvh;
@@ -696,6 +1086,37 @@ kbd .lucide {
   font-weight: 420;
   gap: 5px;
   white-space: nowrap;
+  /* "Saving" and "Saved" alternate while typing. Do not move the toolbar. */
+  min-width: 68px;
+}
+.sync-icon {
+  position: relative;
+  display: grid;
+}
+.sync-icon > .lucide {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transition: opacity var(--fast);
+}
+.sync-icon > .lucide:nth-child(2) {
+  animation: spin 1s linear infinite;
+  animation-play-state: paused;
+}
+[data-tone="ok"] > .sync-icon > .lucide:nth-child(1),
+[data-tone="busy"] > .sync-icon > .lucide:nth-child(2),
+[data-tone="bad"] > .sync-icon > .lucide:nth-child(3) {
+  opacity: 1;
+}
+/* Most saves finish sooner than this and need no spinner. */
+[data-tone="busy"] > .sync-icon > .lucide {
+  transition-delay: 300ms;
+  animation-play-state: running;
+}
+.sync[data-tone="bad"] {
+  color: var(--bad);
+}
+.workspace header button[aria-pressed="true"] {
+  background: var(--active);
 }
 .compile {
   background: var(--accent);
@@ -713,8 +1134,20 @@ kbd .lucide {
 .compile label {
   position: relative;
   display: flex;
+  align-items: center;
+  align-self: stretch;
   border-left: 1px solid var(--muted);
+  border-radius: 0 8px 8px 0;
   padding: 2px 8px;
+  transition: background var(--fast);
+}
+.compile label:hover {
+  background: color-mix(in srgb, var(--accent) 86%, var(--panel));
+}
+/* The native select is transparent, so its label carries the focus ring. */
+.compile label:has(:focus-visible) {
+  outline: 2px solid var(--muted);
+  outline-offset: 2px;
 }
 .compile select {
   position: absolute;
@@ -736,6 +1169,11 @@ kbd .lucide {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+.tree,
+.preview,
+.assistant {
+  animation: fade var(--slow) var(--ease);
 }
 .tree {
   width: var(--left);
@@ -766,6 +1204,9 @@ kbd .lucide {
   border-radius: 5px;
   color: var(--muted);
 }
+:is(.bar, .path) :is(button, a):hover {
+  color: var(--ink);
+}
 .bar .lucide,
 .tree .lucide {
   width: 15px;
@@ -777,8 +1218,11 @@ kbd .lucide {
   padding-top: 8px;
 }
 .path {
-  padding-right: 8px;
+  margin: 1px 6px;
+  padding-right: 3px;
   gap: 0;
+  border-radius: 6px;
+  transition: background var(--fast);
 }
 .path button:first-child {
   flex: 1;
@@ -788,15 +1232,25 @@ kbd .lucide {
   font-weight: 420;
   height: 32px;
 }
-.path:hover,
+.path:hover {
+  background: var(--hover);
+}
 .path.active {
   background: var(--active);
 }
-.path button:nth-child(2) {
-  opacity: 0.45;
+.path button:first-child:is(:hover, :active) {
+  background: none;
 }
-.path button:hover {
-  opacity: 1;
+@media (hover: hover) {
+  .path button:nth-child(2):not(:focus-visible) {
+    opacity: 0;
+  }
+  .path:is(:hover, .active) button:nth-child(2) {
+    opacity: 1;
+  }
+}
+.path button:nth-child(2):hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
 }
 .outline-list {
   border-top: 1px solid var(--line);
@@ -826,10 +1280,31 @@ kbd .lucide {
 .split:after {
   position: absolute;
   content: "";
-  inset: 0 -3px;
+  inset: 0 -4px;
 }
-.split:hover {
+/* Thicken an overlay, not the divider, so that the panes stay put. */
+.split:before {
+  position: absolute;
+  content: "";
+  inset: 0 -1px;
   background: var(--muted);
+  opacity: 0;
+  transition: opacity var(--fast);
+}
+.split:hover:before {
+  opacity: 0.6;
+  transition-delay: 80ms;
+}
+.split:is([data-dragging], :focus-visible):before {
+  opacity: 1;
+  transition-delay: 0s;
+}
+.split:focus-visible {
+  outline: none;
+}
+.panes:has(.split[data-dragging]) {
+  cursor: col-resize;
+  user-select: none;
 }
 .source {
   flex: 1;
@@ -845,14 +1320,26 @@ kbd .lucide {
   height: 100%;
 }
 .tabs span {
+  position: relative;
   gap: 0;
   height: 100%;
   padding: 0 6px;
   border-right: 1px solid var(--line);
-  border-bottom: 2px solid transparent;
 }
-.tabs span.selected {
-  border-bottom-color: var(--ink);
+.tabs span:after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--ink);
+  transform: scaleX(0);
+  transition: transform var(--base) var(--ease);
+}
+.tabs span.selected:after {
+  transform: none;
+}
+.tabs button:not(.close):is(:hover, :active) {
+  background: none;
 }
 .selected button {
   color: var(--ink);
@@ -861,6 +1348,13 @@ kbd .lucide {
   font-size: 12px;
   max-width: 165px;
   display: block;
+}
+.tabs button.close {
+  display: flex;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
 }
 .tabs button svg {
   width: 13px;
@@ -938,7 +1432,10 @@ kbd .lucide {
 .preview .bar {
   gap: 9px;
 }
+/* Paper stays white in both themes. */
 .preview iframe {
+  color-scheme: light;
+  background: white;
   border: 0;
   width: 100%;
   flex: 1;
@@ -1063,6 +1560,7 @@ ins {
   .sync {
     font-size: 0;
     gap: 0;
+    min-width: 0;
   }
 }
 @media (max-width: 920px) {
@@ -1070,9 +1568,17 @@ ins {
     position: fixed;
     left: 0;
     z-index: 22;
-    display: none;
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition:
+      transform var(--base) var(--ease-in),
+      visibility 0s var(--base);
   }
-  .visible-nav,
+  .sidebar.visible-nav {
+    visibility: visible;
+    transform: none;
+    transition: transform var(--slow) var(--ease);
+  }
   .mobile,
   .scrim {
     display: flex;
@@ -1083,9 +1589,16 @@ ins {
   .scrim {
     border-radius: 0;
     width: 100%;
+    visibility: hidden;
+    opacity: 0;
+    transition:
+      opacity var(--base),
+      visibility 0s var(--base);
   }
-  .scrim:hover:not(:disabled) {
-    background: #0006;
+  .scrim[data-open] {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity var(--slow) var(--ease);
   }
   .dash header {
     padding: 0 16px;
@@ -1227,11 +1740,54 @@ ins {
   display: block;
   margin-bottom: 10px;
 }
-:root[data-theme="dark"] .code .cm-line > span:not(.cursor) {
-  filter: brightness(1.95) saturate(0.6);
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .code .cm-line > span:not(.cursor) {
-    filter: brightness(1.95) saturate(0.6);
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 6px)) scale(0.97);
+  }
+}
+@keyframes dialog-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+}
+@keyframes roll {
+  from {
+    opacity: 0.4;
+    transform: translateX(calc(var(--direction) * -9px))
+      rotate(calc(var(--direction) * -150deg));
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+/* Results still appear, only without movement. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
   }
 }

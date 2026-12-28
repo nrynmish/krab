@@ -18,8 +18,8 @@ test("create, edit in two tabs, reload and switch themes", async ({
   await expect(b.locator(".cm-content")).toContainText("shared edit");
   await b.reload();
   await expect(b.locator(".cm-content")).toContainText("shared edit");
-  await page.getByTitle("Settings").click();
-  await page.getByTitle("dark theme").click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "dark theme" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 });
 
@@ -57,7 +57,7 @@ test("Back and sign-out keep the editor open until the save is acknowledged", as
   );
   await expect(page).toHaveURL(project);
   await expect(page.locator(".cm-content")).toContainText("still waiting");
-  await page.getByTitle("Settings").click();
+  await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.locator(".toast")).toContainText("Unsaved edits");
   await page.getByRole("button", { name: "Close", exact: true }).click();

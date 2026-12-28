@@ -52,12 +52,10 @@ export default function Assistant({
           edit,
           logs,
           prompt: ask,
-          turns: turns
-            .slice(-4)
-            .map((t) => ({
-              prompt: t.prompt.slice(0, 1000),
-              answer: t.answer.slice(0, 2500),
-            })),
+          turns: turns.slice(-4).map((t) => ({
+            prompt: t.prompt.slice(0, 1000),
+            answer: t.answer.slice(0, 2500),
+          })),
           from: input.from,
           to: input.to,
         }),
@@ -122,7 +120,7 @@ export default function Assistant({
     <aside className="assistant">
       <div className="row between bar">
         <Sparkles /> Assistant <span className="grow" />
-        <button onClick={close}>
+        <button className="close" aria-label="Close assistant" onClick={close}>
           <X />
         </button>
       </div>

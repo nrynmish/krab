@@ -101,7 +101,7 @@ try {
     () => doc.querySelectorAll(".open-project").length === 6,
     "dashboard",
   );
-  doc.querySelector('[title="list view"]').click();
+  doc.querySelector('[data-tip="list view"]').click();
   await until(() => doc.querySelector(".projects.list"), "list view");
   const start = performance.now();
   doc.querySelector(".open-project").click();
@@ -112,9 +112,9 @@ try {
     "editor",
   );
   const elapsed = Math.round(performance.now() - start);
-  doc.querySelector('[title="New file"]').click();
+  doc.querySelector('[data-tip="New file"]').click();
   await until(
-    () => doc.querySelector('[aria-label="New file"]'),
+    () => doc.querySelector('input[aria-label="New file"]'),
     "file dialog",
   );
   const field = doc.querySelector('input[aria-label="New file"]');
@@ -180,7 +180,7 @@ try {
   assert.equal(sockets.at(-1), socket);
   doc.querySelector(".home").click();
   assert.equal(dom.window.location.href, url);
-  doc.querySelector('[title="Settings"]').click();
+  doc.querySelector('[data-tip="Settings"]').click();
   const signOut = () =>
     [...doc.querySelectorAll(".dialog button")].find(
       (b) => b.textContent.trim() === "Sign out",
@@ -219,7 +219,7 @@ try {
   assert.equal(job.inputs.find((f) => f.path === "methods.tex")?.text, edit);
   doc.querySelector('.dialog [aria-label="Close"]').click();
   await until(() => !doc.querySelector(".dialog"), "close dialog");
-  doc.querySelector('[title="Share"]').click();
+  doc.querySelector('[data-tip="Share"]').click();
   await until(() => doc.querySelector(".dialog .primary"), "share dialog");
   doc.querySelector(".dialog .primary").click();
   await until(

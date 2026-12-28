@@ -1,6 +1,7 @@
 import katex from "katex";
 import { useState } from "react";
 import { Minus, Plus, Download, ExternalLink, FileText } from "lucide-react";
+import { tip } from "./ui";
 import type { Build } from "../../../packages/core/src/model";
 function parts(s: string) {
   return s.split(/(\$[^$]+\$)/).map((t, i) =>
@@ -104,24 +105,24 @@ export default function Preview({
         <span className="grow" />
         {build ? (
           <>
-            <a title="Open PDF" target="_blank" rel="noreferrer" href={url}>
+            <a {...tip("Open PDF")} target="_blank" rel="noreferrer" href={url}>
               <ExternalLink />
             </a>
-            <a download="main.pdf" title="Download PDF" href={url}>
+            <a download="main.pdf" {...tip("Download PDF")} href={url}>
               <Download />
             </a>
           </>
         ) : (
           <>
             <button
-              title="Zoom out"
+              {...tip("Zoom out")}
               onClick={() => set(Math.max(60, zoom - 10))}
             >
               <Minus />
             </button>
             {zoom}%
             <button
-              title="Zoom in"
+              {...tip("Zoom in")}
               onClick={() => set(Math.min(180, zoom + 10))}
             >
               <Plus />
