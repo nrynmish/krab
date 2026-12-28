@@ -1,0 +1,221 @@
+import { randomUUID } from "node:crypto";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { requireThat } from "../../../packages/core/src/model";
+import {
+  accept,
+  entry,
+  createProject,
+  token,
+  type Workspace,
+} from "./documents";
+import { digest } from "./queue";
+import type { Store } from "./storage";
+export type Config = {
+  origin: string;
+  demo?: boolean;
+  founders?: string[];
+  secret?: string;
+  providers?: string[];
+  models?: string[];
+};
+export function principal(s: Workspace, cookie?: string) {
+  const session = s.sessions.find(
+    (t) => t.key === digest(cookie || "") && t.expires > Date.now(),
+  );
+  const me = s.people.find((u) => u.id === session?.id);
+  requireThat(me, 401, "Sign in required");
+  return { id: me.id, name: me.name };
+}
+export function login(
+  s: Workspace,
+  subject: string,
+  name: string,
+  allowed: boolean,
+  invite?: string,
+) {
+  let person = s.people.find((u) => u.subject === subject);
+  const fresh = !person;
+  if (!person) {
+    requireThat(allowed || invite, 403, "An invitation is required");
+    person = { id: randomUUID(), name: name.slice(0, 80), subject };
+    s.people.push(person);
+  }
+  const id = person.id,
+    project = invite ? accept(s, id, invite) : undefined;
+  const key = token();
+  s.sessions = s.sessions.filter((t) => t.expires > Date.now());
+  s.sessions.push({ id, key: digest(key), expires: Date.now() + 7 * 86400000 });
+  return { key, project, id, fresh };
+}
+export function identity(app: FastifyInstance, store: Store, config: Config) {
+  const secure = config.origin.startsWith("https:");
+  const options = {
+    secure,
+    httpOnly: true,
+    path: "/",
+    sameSite: "lax" as const,
+    maxAge: 604800,
+  };
+  app.post("/api/logout", async (req, res) => {
+    await store.write((s) => {
+      s.sessions = s.sessions.filter(
+        (t) => t.key !== digest(req.cookies.krab || ""),
+      );
+    });
+    for (const key of Object.keys(req.cookies))
+      if (key === "krab" || key.includes("authjs.session-token"))
+        res.clearCookie(key, { path: "/", secure });
+    return { ok: true };
+  });
+  if (config.demo) {
+    requireThat(
+      process.env.NODE_ENV !== "production" &&
+        ["localhost", "127.0.0.1"].includes(new URL(config.origin).hostname),
+    );
+    app.post("/api/demo", async (req, res) => {
+      const { key } = await store.write((s) => {
+        const result = login(s, "demo", "Alex Morgan", true);
+        if (result.fresh) {
+          const names = [
+            "Coupled Oscillator Networks",
+            "A Survey of Graph Neural Networks",
+            "Quantum Error Correction",
+            "Topology and Geometry",
+            "Statistical Learning Theory",
+            "Research Notes",
+          ];
+          names.forEach((name, i) => {
+            const p = createProject(
+              result.id,
+              name,
+              i === 5 ? "blank" : "article",
+            );
+            p.updated -= [3, 42, 180, 1440, 4320, 10080][i] * 60000;
+            if (i > 0 && i < 5) {
+              const subjects = [
+                "",
+                "graph representations",
+                "quantum codes",
+                "geometric structures",
+                "statistical estimators",
+              ];
+              const text = p.files[0]
+                .text!.replace(
+                  "local interactions shape collective behaviour",
+                  subjects[i] + " provide insight",
+                )
+                .replace(
+                  /The dynamics.*oscillators\./,
+                  "In this paper we develop a general framework for " +
+                    subjects[i] +
+                    ". We discuss the key constructions, assumptions and open questions.",
+                )
+                .replace(
+                  /For each node[^]*?\\end\{equation\}/,
+                  String.raw`The underlying structure can be described by a family of maps between spaces.`,
+                );
+              p.files[0] = entry("main.tex", text);
+            }
+            s.projects.push(p);
+          });
+        }
+        return result;
+      });
+      res.setCookie("krab", key, options);
+      return { ok: true };
+    });
+  }
+  if (!config.providers?.length) return;
+  const auth = async (req: FastifyRequest, path = req.url) => {
+    const mod = await import("@auth/core");
+    const providers = [];
+    if (config.providers?.includes("google"))
+      providers.push(
+        (await import("@auth/core/providers/google")).default({
+          clientId: process.env.AUTH_GOOGLE_ID!,
+          clientSecret: process.env.AUTH_GOOGLE_SECRET!,
+        }),
+      );
+    if (config.providers?.includes("github"))
+      providers.push(
+        (await import("@auth/core/providers/github")).default({
+          clientId: process.env.AUTH_GITHUB_ID!,
+          clientSecret: process.env.AUTH_GITHUB_SECRET!,
+        }),
+      );
+    const url = new URL(config.origin + path);
+    const headers = new Headers({
+      cookie: req.headers.cookie ?? "",
+      host: url.host,
+      "content-type": req.headers["content-type"] ?? "application/json",
+    });
+    return mod.Auth(
+      new Request(url, {
+        method: req.method,
+        headers,
+        body: req.method === "POST" ? String(req.body) : undefined,
+      }),
+      {
+        providers,
+        trustHost: true,
+        basePath: "/api/auth",
+        secret: config.secret,
+        callbacks: {
+          async jwt({ token, account }) {
+            if (account)
+              token.subject =
+                account.provider + ":" + account.providerAccountId;
+            return token;
+          },
+          async session({ session, token }) {
+            return { ...session, subject: token.subject };
+          },
+        },
+      },
+    );
+  };
+  app.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "string" },
+    (_req, body, done) => done(null, body),
+  );
+  app.route({
+    method: ["GET", "POST"],
+    url: "/api/auth/*",
+    handler: async (req, res) => {
+      const result = await auth(req);
+      res.status(result.status);
+      for (const [k, v] of result.headers)
+        if (!["set-cookie", "content-length"].includes(k)) res.header(k, v);
+      res.header("set-cookie", result.headers.getSetCookie());
+      return res.send(Buffer.from(await result.arrayBuffer()));
+    },
+  });
+  app.get("/api/finish", async (req, res) => {
+    const result = await auth(req, "/api/auth/session");
+    const session = (await result.json()) as {
+      subject?: string;
+      user?: { name?: string };
+    } | null;
+    requireThat(session?.subject, 401, "Authentication failed");
+    const { key, project } = await store.write((s) =>
+      login(
+        s,
+        session.subject!,
+        session.user?.name || "Researcher",
+        config.founders?.includes(session.subject!) ?? false,
+        req.cookies.invite,
+      ),
+    );
+    res.clearCookie("invite", { path: "/" });
+    res.setCookie("krab", key, options);
+    return res.redirect(project ? "/?project=" + project : "/");
+  });
+  app.post("/api/begin", async (req, res) => {
+    const invite = (req.body as { invite?: string })?.invite;
+    if (invite && /^[\w-]{43}$/.test(invite))
+      res.setCookie("invite", invite, { ...options, maxAge: 600 });
+    else res.clearCookie("invite", { path: "/" });
+    return { ok: true };
+  });
+}

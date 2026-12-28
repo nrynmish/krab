@@ -8,3 +8,6 @@ A project editor pairs a worker with a random per-project credential. Only the d
 
 ## Validation
 Run type checks and Vitest before commits. Run browser, database, TeX isolation and provider checks before beta. Keep credentials out of git. Git pushes and external publication are separate decisions.
+
+## Identity and collaboration
+Bind access to the OAuth provider and account ID. First login requires a founder entry or a single-use invitation valid for seven days. Sessions are random opaque cookies whose digests expire after seven days. Every room operation verifies membership and role. One Yjs document per source file receives incremental updates. Every 32 updates produce a new checkpoint. The server acknowledges only after a database write. Restoring a project assigns new file IDs so previous sockets cannot write into a restored document.
