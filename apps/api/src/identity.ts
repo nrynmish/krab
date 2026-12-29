@@ -13,6 +13,7 @@ import {
   type Workspace,
 } from "./documents";
 import { digest } from "./queue";
+import { classify, type Category } from "./signin";
 import type { Store } from "./storage";
 export type Config = {
   origin: string;
@@ -51,6 +52,22 @@ export function login(
   s.sessions = s.sessions.filter((t) => t.expires > Date.now());
   s.sessions.push({ id, key: digest(key), expires: Date.now() + 7 * 86400000 });
   return { key, project, id, fresh };
+}
+/** Say why someone could not sign in, without saying who. */
+function report(
+  req: FastifyRequest,
+  category: Category,
+  provider?: string,
+  code?: string,
+  err?: unknown,
+) {
+  const details = { category, provider, code };
+  if (category === "cancelled") req.log.info(details, "Sign-in cancelled");
+  else if (category === "rejected") req.log.warn(details, "Sign-in rejected");
+  else if (category === "callback")
+    req.log.warn(details, "Authentication error");
+  // Only these need an operator, who then needs the error as well.
+  else req.log.error({ ...details, err }, "Authentication error");
 }
 export function identity(app: FastifyInstance, store: Store, config: Config) {
   const secure = config.origin.startsWith("https:");
@@ -172,7 +189,16 @@ export function identity(app: FastifyInstance, store: Store, config: Config) {
         secret: config.secret,
         // The default logger prints provider responses to the console.
         logger: {
-          error: (err) => req.log.error({ err }, "Authentication error"),
+          error: (err) => {
+            const { category, code } = classify(
+              err,
+              (req.query as { error?: unknown }).error,
+            );
+            const provider = config.providers?.find((name) =>
+              url.pathname.endsWith("/" + name),
+            );
+            report(req, category, provider, code, err);
+          },
           warn: (code) => req.log.warn({ code }, "Authentication warning"),
         },
         callbacks: {
@@ -212,16 +238,26 @@ export function identity(app: FastifyInstance, store: Store, config: Config) {
       subject?: string;
       user?: { name?: string };
     } | null;
+    if (!session?.subject) report(req, "callback", undefined, "no_session");
     requireThat(session?.subject, 401, "Authentication failed");
-    const { key, project } = await store.write((s) =>
-      login(
-        s,
-        session.subject!,
-        session.user?.name || "Researcher",
-        config.founders?.includes(session.subject!) ?? false,
-        req.cookies.invite,
-      ),
-    );
+    const { key, project } = await store
+      .write((s) =>
+        login(
+          s,
+          session.subject!,
+          session.user?.name || "Researcher",
+          config.founders?.includes(session.subject!) ?? false,
+          req.cookies.invite,
+        ),
+      )
+      .catch((error) => {
+        const code = { 403: "invitation_required", 410: "invitation_invalid" }[
+          error.statusCode as number
+        ];
+        const [provider] = session.subject!.split(":");
+        if (code) report(req, "rejected", provider, code);
+        throw error;
+      });
     res.clearCookie("invite", { path: "/" });
     res.setCookie("krab", key, options);
     return res.redirect(project ? "/?project=" + project : "/");

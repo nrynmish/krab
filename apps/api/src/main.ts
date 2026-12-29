@@ -5,27 +5,12 @@ import { api } from "./app";
 import { storage } from "./config";
 import { openRouter } from "./ai";
 import { logging } from "./logging";
+import { signInSettings } from "./signin";
+import { stopOnSignal } from "./stop";
 const env = process.env;
 const prod = env.NODE_ENV === "production";
 const origin = env.ORIGIN || "http://127.0.0.1:3840";
-function need(key: string) {
-  const value = env[key];
-  if (!value) throw Error("Missing " + key);
-  return value;
-}
-const providers = ["github", "google"].filter(
-  (p) =>
-    env["AUTH_" + p.toUpperCase() + "_ID"] &&
-    env["AUTH_" + p.toUpperCase() + "_SECRET"],
-);
-if (
-  prod &&
-  (!origin.startsWith("https://") ||
-    need("AUTH_SECRET").length < 32 ||
-    !providers.length ||
-    !need("FOUNDERS"))
-)
-  throw Error("Production requires HTTPS, OAuth and founder identities");
+const { providers, unconfigured, founders, unreachable } = signInSettings(env);
 const root = resolve("apps/web/out");
 if (!existsSync(root + "/index.html")) throw Error("Run pnpm build first");
 const { db, objects } = await storage();
@@ -35,7 +20,7 @@ const app = await api(
   {
     origin,
     providers,
-    founders: env.FOUNDERS?.split(","),
+    founders,
     secret: env.AUTH_SECRET,
     logger: logging(env.LOG_LEVEL || undefined),
     demo: !prod && env.KRAB_DEMO === "1",
@@ -43,9 +28,16 @@ const app = await api(
   },
   env.OPENROUTER_KEY ? openRouter(env.OPENROUTER_KEY) : undefined,
 );
+app.log.info({ providers, unconfigured }, "Sign-in providers");
+if (unreachable.length)
+  app.log.warn(
+    { unconfigured: unreachable },
+    "FOUNDERS names accounts of a provider that is not configured",
+  );
 serve(app, root);
 await app.listen({
   host: prod ? "0.0.0.0" : "127.0.0.1",
   port: Number(env.PORT || 3840),
 });
 console.log("KRAB available at " + origin);
+stopOnSignal(app);

@@ -23,6 +23,8 @@ export function safeError(value: unknown, depth = 0): SafeError {
   const error = value as Failure;
   const message = String(error.message);
   const query = error.query !== undefined || error.params !== undefined;
+  // JSON.parse quotes the text it could not read, such as a token response.
+  const parsing = error instanceof SyntaxError;
   // Auth.js wraps the original error in { err, ...provider data }.
   const cause =
     error.cause instanceof Error
@@ -31,7 +33,11 @@ export function safeError(value: unknown, depth = 0): SafeError {
   const at = error.stack?.indexOf(message) ?? -1;
   return {
     type: error.constructor?.name || error.name,
-    message: query ? "Database query failed" : message.slice(0, 300),
+    message: query
+      ? "Database query failed"
+      : parsing
+        ? "Could not parse the text"
+        : message.slice(0, 300),
     code: typeof error.code === "string" ? error.code : undefined,
     statusCode:
       typeof error.statusCode === "number" ? error.statusCode : undefined,
