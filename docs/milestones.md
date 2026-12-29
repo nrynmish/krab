@@ -16,6 +16,25 @@ Reliability increment — an HTTP upgrade over Node duplex streams exercises rea
 - F-05. An oversized request is rejected before enqueue. The build panel reports the limit. A Fastify poll with 200 files occupied 67,149,841 bytes and staged exactly 50,331,648 bytes in the Python runner. This exercised staging only.
 - Local checks passed with the frozen pnpm lockfile, TypeScript, 37 Vitest tests, the static build, compiled smoke test, five Python tests and five standalone Rust tests. The PostgreSQL case was skipped and the Docker-only Rust case was ignored. The real browser suite could not start its server because binding to loopback was denied.
 
+## Milestone 3, network reliability
+
+- The worker keeps its own conservative deadline for each lease, repeats failed heartbeats within it and stops the build when it passes. Results are kept and sent again without compiling again. Polls back off during an outage.
+- One server addition: a heartbeat for a lease whose result was accepted says so. Without it, a worker that lost the response could not tell delivery from cancellation.
+- `scripts/worker-e2e.ts` runs the real worker, coordinator process and Docker image through a fault-injecting proxy. Nine scenarios passed locally, among them a coordinator killed during a build and an upload longer than the lease.
+- Not covered: a real desktop window, a sleeping computer, R2, a TLS proxy and a slow physical network. Files that the coordinator needs more than 25 seconds to load before it responds still lose the lease.
+
+## Milestone 4: Server protocol and leases
+
+- Every end of a lease now has a cause. Pauses, computer failures, revocation, lost deliveries, unreadable inputs and coordinator outages give the attempt back, once per lease and ten times per job. The limit of three attempts is unchanged.
+- A pause names a lease or a session, so a late one cannot release a newer job. Older agents keep the pause without fields.
+- Copies of a result that overlap share one upload. Cancelling twice is harmless. Refused asset paths store nothing.
+- Worker status comes from saved leases and accepted requests, and distinguishes Building, Available, Paused, Unknown and Offline.
+- The coordinator recovers from its own save whose answer was lost, without repeating it. A second coordinator still cannot save.
+- No database migration. New fields are optional and are left out of archives.
+- `tests/protocol.test.ts` runs the same cases on SQLite and PostgreSQL. `tests/postgres.test.ts` holds a row lock so that two coordinators really save at once, drops connections around a commit, kills server processes and kills coordinator processes. Both need `KRAB_TEST_DATABASE_URL` for PostgreSQL and skip it otherwise. CI sets it.
+- `scripts/worker-e2e.ts` gained a job handed back late and a coordinator killed after accepting a result. All eleven scenarios passed locally.
+- Open: objects from interrupted or refused results stay in storage. They are shared by content, so removing them needs a collector with a grace period. A clock that jumps forward expires leases and uses attempts. The checks of Milestone 3 with a real window and network are still pending.
+
 ## Release gates still open
 
 - The original offline validation used cached dependency substitutes. Milestone 1 used the installed pnpm packages with the generated lockfile. The full desktop crate remains unverified. The Cargo cache lacks reqwest and this environment cannot resolve the crates.io index. Build and test the desktop crate with its real dependencies and review its generated lockfile.

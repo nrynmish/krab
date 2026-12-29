@@ -130,13 +130,13 @@ it("measures actual stored bytes before sending legacy or understated inputs", a
   expect((await send(poll)).json()).toEqual({ job: null });
 });
 
-it("does not strand leases or expose storage errors when an input cannot be read", async () => {
+it("requeues without stranding a lease or exposing storage errors when an input cannot be read", async () => {
   const { send, job } = await setup([asset], async () => {
     throw Error("private details");
   });
   expect((await send(poll)).json()).toEqual({ job: null });
-  expect(job().status).toBe("failed");
-  expect(job().log).toMatch(/retry/);
+  expect(job()).toMatchObject({ status: "queued", attempts: 0 });
+  expect(job().log).toMatch(/^Unable to read a compilation input/);
   expect(job().log).not.toContain("private details");
   expect(job().lease).toBeUndefined();
 });

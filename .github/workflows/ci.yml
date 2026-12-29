@@ -36,4 +36,4 @@ jobs:
       - run: rustc --edition=2021 --test apps/agent/src-tauri/src/isolation.rs -o /tmp/krab-tests && /tmp/krab-tests
       - run: rustc --edition=2021 --test apps/agent/src-tauri/src/input_limits.rs -o /tmp/krab-input-tests && /tmp/krab-input-tests
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
-      - run: cargo check --manifest-path apps/agent/src-tauri/Cargo.toml
+      - run: cargo test --locked --manifest-path apps/agent/src-tauri/Cargo.toml

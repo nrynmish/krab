@@ -208,6 +208,12 @@ try {
   assert.equal(doc.querySelector(".cm-content")?.textContent, edit);
   doc.querySelector(".compile button").click();
   await until(
+    () => doc.querySelector('footer [data-status="queued"]'),
+    "queued build",
+  );
+  assert.equal(doc.querySelector(".dialog"), null);
+  doc.querySelector('[data-tip="Build history"]').click();
+  await until(
     () =>
       doc
         .querySelector(".dialog")
