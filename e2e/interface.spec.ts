@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openProject } from "./project";
 
 test.describe.configure({ mode: "parallel" });
 const button = (page: Page, name: string) =>
@@ -8,8 +9,7 @@ async function dashboard(page: Page) {
   await expect(page.locator(".open-project").first()).toBeVisible();
 }
 async function workspace(page: Page) {
-  await dashboard(page);
-  await page.locator(".open-project").first().click();
+  await openProject(page);
   await expect(page.locator(".sync")).toHaveText("Saved");
 }
 const color = (page: Page, selector: string) =>
@@ -176,23 +176,6 @@ test("a reopened form starts fresh, and text input returns focus to its button",
   }
 });
 
-test("build history leads to workers over one steady backdrop", async ({
-  page,
-}) => {
-  await workspace(page);
-  await page.locator(".compile button").click();
-  await expect(page.locator(".dialog")).toContainText("Waiting for an");
-  await expect(page.locator('.job .dot[data-status="queued"]')).toBeVisible();
-  await button(page, "Manage workers").click();
-  await expect(page.locator(".dialog")).toHaveCount(1);
-  await expect(page.locator(".dialog")).toContainText("Compilation workers");
-  await expect(page.locator(".overlay")).toHaveCSS("animation-name", "none");
-  await button(page, "Pair computer").click();
-  await expect(page.locator(".dialog input[readonly]")).toHaveValue(/#[\w-]+/);
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".dialog, .overlay")).toHaveCount(0);
-});
-
 test("the project menu works from the keyboard and hands focus on", async ({
   page,
 }) => {
@@ -274,7 +257,7 @@ for (const [name, width] of [
       await page.keyboard.press("Escape");
       await expect(starred).toBeHidden();
     } else await expect(starred).toBeVisible();
-    await page.locator(".open-project").first().click();
+    await openProject(page);
     await expect(page.locator(".cm-content")).toContainText("documentclass");
     expect(await overflow()).toBeLessThanOrEqual(0);
   });

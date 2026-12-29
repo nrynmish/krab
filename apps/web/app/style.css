@@ -1131,6 +1131,15 @@ kbd .lucide {
 .compile .lucide {
   width: 14px;
 }
+.compile [aria-disabled="true"] {
+  cursor: default;
+}
+.compile .spin {
+  animation: spin 1s linear infinite;
+}
+.narrow {
+  display: none;
+}
 .compile label {
   position: relative;
   display: flex;
@@ -1499,9 +1508,19 @@ kbd .lucide {
 .workspace footer button {
   font-size: 12px;
 }
+.dialog h3 {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  margin: 6px 0 8px;
+}
 .job {
-  padding-top: 12px;
+  padding: 12px 0;
   border-top: 1px solid var(--line);
+}
+.job .reason {
+  color: var(--bad);
+  overflow-wrap: anywhere;
 }
 .job pre,
 .response {
@@ -1710,6 +1729,13 @@ ins {
   }
   .workspace header button {
     padding: 5px;
+  }
+  /* The footer holds both entries where the header has no room. */
+  .workspace header .wide {
+    display: none;
+  }
+  .narrow {
+    display: inline-flex;
   }
   .workspace header .compile button {
     padding: 0 8px;

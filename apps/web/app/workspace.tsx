@@ -38,6 +38,7 @@ import {
   type Peer,
   type Project,
   type Action,
+  type Build,
 } from "../../../packages/core/src/model";
 import {
   api,
@@ -121,9 +122,88 @@ function Split({ side }: { side: "left" | "right" }) {
     />
   );
 }
+const states: Record<Build["status"], string> = {
+  queued: "Queued",
+  running: "Building",
+  ready: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+const isActive = (b: Build) => b.status === "queued" || b.status === "running";
+function duration({ started, finished }: Build) {
+  if (!started || !finished) return "";
+  const s = Math.max(1, Math.round((finished - started) / 1000));
+  return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
+}
+// The first TeX error, or a whole message that is already short.
+function problem({ status, log }: Build) {
+  if (status !== "failed") return;
+  return (
+    log.match(/^(?:! .+|.+?\.\w+:\d+: .+)$/m)?.[0] ??
+    (log.length < 200 ? log : undefined)
+  );
+}
 // Status is always written beside the dot, so the color is only a hint.
 function Dot({ status }: { status: string }) {
   return <i className="dot" data-status={status.toLowerCase()} />;
+}
+function BuildRow({
+  build: b,
+  expanded,
+  shown,
+  view,
+  cancel,
+  go,
+}: {
+  build: Build;
+  expanded: boolean;
+  shown: boolean;
+  view: () => void;
+  cancel?: () => void;
+  go: (line: number) => void;
+}) {
+  const took = duration(b),
+    reason = problem(b);
+  return (
+    <div className="job">
+      <div className="row between">
+        <b className="row">
+          <Dot status={b.status} />
+          {states[b.status]} · r{b.revision} · {b.engine}
+        </b>
+        {b.artifact ? (
+          <button onClick={view}>{shown ? "In preview" : "View PDF"}</button>
+        ) : (
+          isActive(b) && cancel && <button onClick={cancel}>Cancel</button>
+        )}
+      </div>
+      <small>
+        {new Date(b.created).toLocaleString()}
+        {took && " · took " + took}
+        {b.version && " · " + b.version}
+      </small>
+      {b.status === "queued" && (
+        <p>
+          Waiting for an available {b.engine} worker.
+          {b.log && " Last attempt: " + b.log}
+        </p>
+      )}
+      {reason && <p className="reason">{reason}</p>}
+      {b.log && !isActive(b) && (
+        <details open={(expanded && b.status === "failed") || undefined}>
+          <summary>Compiler log</summary>
+          <pre>{b.log}</pre>
+          {[...b.log.matchAll(/(?:main\.tex:|l\.)(\d+)/g)]
+            .slice(0, 8)
+            .map((m, i) => (
+              <button key={i} onClick={() => go(+m[1])}>
+                main.tex:{m[1]}
+              </button>
+            ))}
+        </details>
+      )}
+    </div>
+  );
 }
 const tones: Partial<Record<Status, string>> = {
   Saved: "ok",
@@ -160,6 +240,8 @@ export default function Workspace({
     [engine, choose] = useState<Engine>("pdflatex"),
     [history, see] = useState(""),
     [buildError, setBuildError] = useState(""),
+    [submitting, submit] = useState(false),
+    [origin, returnTo] = useState(""),
     [key, link] = useState(""),
     [role, grant] = useState<"Viewer" | "Editor">("Editor"),
     [version, restore] = useState(""),
@@ -172,6 +254,8 @@ export default function Workspace({
     refreshing = useRef(false),
     unavailable = useRef(false),
     request = useRef(0),
+    submitted = useRef(false),
+    seen = useRef<Map<string, Build["status"]>>(null),
     stamp = useRef("");
   const file = p?.files.find((f) => f.id === active),
     main = p?.files.find((f) => f.path === "main.tex");
@@ -183,9 +267,15 @@ export default function Workspace({
   const text = useDeferredValue(file === main ? value : main?.text || "");
   const url = "projects/" + id;
   function close() {
-    show("");
-    setBuildError("");
+    // Workers opened from the build history lead back to it.
+    show(panel === "workers" ? origin : "");
+    returnTo("");
+    if (panel === "builds") setBuildError("");
     link("");
+  }
+  function workers() {
+    returnTo(panel);
+    show("workers");
   }
   function select(id: string) {
     selected.current = id;
@@ -270,21 +360,64 @@ export default function Workspace({
     }
     screen("source");
   }
-  function compile() {
-    if (!write || !ready || recovery.draft) return;
+  const same = p?.builds.find(
+    (b) => isActive(b) && b.revision === revision && b.engine === engine,
+  );
+  // The only place that requests a build.
+  async function compile() {
+    if (!write || submitted.current) return;
+    if (!ready) return notify("Compile again once your changes are saved");
+    if (same)
+      return notify(
+        same.status === "queued"
+          ? "This revision is already queued"
+          : "This revision is already building",
+      );
+    submitted.current = true;
+    submit(true);
     see("");
     setBuildError("");
-    show("builds");
-    act({ op: "compile", engine }).catch((error) => {
-      setBuildError(error.message || "Compile request failed. Try again.");
-    });
+    try {
+      await api(url, { op: "compile", engine } satisfies Action);
+      notify("Build queued. It starts when a worker is available.");
+      // Polling catches up if this fails. The build itself was accepted.
+      await refresh().catch(() => {});
+    } catch (e) {
+      setBuildError((e as Error).message || "Compile request failed.");
+      show((open) => open || "builds");
+    } finally {
+      submit(false);
+    }
   }
+  // Accept another request only after the new build is on screen, where it
+  // prevents a duplicate by itself.
+  useEffect(() => {
+    if (!submitting) submitted.current = false;
+  }, [submitting]);
+  useEffect(() => {
+    if (!p) return;
+    const previous = seen.current;
+    seen.current = new Map(p.builds.map((b) => [b.id, b.status]));
+    for (const { id, status } of p.builds) {
+      const before = previous?.get(id);
+      if (before !== "queued" && before !== "running") continue;
+      if (status === "ready") notify("Build completed", "success");
+      else if (status === "failed")
+        notify("Build failed. Open Builds for the log.", "error");
+      else if (status === "cancelled") notify("Build cancelled");
+    }
+  }, [p]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (e.ctrlKey || e.metaKey) {
-        if (e.key === "Enter" && !panel) {
+        if (
+          e.key === "Enter" &&
+          !document.querySelector('[role="dialog"][data-state="open"]')
+        ) {
+          // Listening before the editor keeps it from adding a blank line.
           e.preventDefault();
-          compile();
+          e.stopPropagation();
+          if (!e.repeat) void compile();
         }
         if (e.key === "s") {
           e.preventDefault();
@@ -293,8 +426,8 @@ export default function Workspace({
         }
       }
     }
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
   });
   function reconnect() {
     sync("Connecting");
@@ -384,7 +517,7 @@ export default function Workspace({
       ? current
       : undefined;
   const latest = p.builds[0];
-  const jobs = ["queued", "running"].includes(latest?.status);
+  const queued = p.builds.filter((b) => b.status === "queued").length;
   const onFile = (name: string) => {
     focus(undefined);
     show(name);
@@ -441,13 +574,34 @@ export default function Workspace({
           <Sparkles />
           <span>Assistant</span>
         </button>
+        <button
+          className="wide"
+          {...tip("Build history")}
+          onClick={() => show("builds")}
+        >
+          {latest ? <Dot status={latest.status} /> : <Terminal />}
+          <span>Builds</span>
+        </button>
+        {write && (
+          <button className="wide" {...tip("Manage workers")} onClick={workers}>
+            <Monitor />
+            <span>Workers</span>
+          </button>
+        )}
         <div className="compile">
           <button
             className="primary"
             disabled={!ready || !write}
+            aria-disabled={submitting || !!same}
             onClick={compile}
+            // Holding Enter must not request one build after another.
+            onKeyDown={(e) => e.repeat && e.preventDefault()}
           >
-            <Play fill="currentColor" />
+            {submitting || same ? (
+              <LoaderCircle className="spin" />
+            ) : (
+              <Play fill="currentColor" />
+            )}
             <span>Compile</span>
           </button>
           <label data-tip="Compiler engine">
@@ -702,13 +856,14 @@ export default function Workspace({
       <footer className="row">
         <button data-tip="Build history" onClick={() => show("builds")}>
           {latest ? <Dot status={latest.status} /> : <Terminal />}
-          {jobs
-            ? latest.status
-            : latest
-              ? "Build " + latest.status
-              : "Builds"}{" "}
-          · {engine}
+          {latest ? states[latest.status] : "Builds"} · {engine}
         </button>
+        {write && (
+          <button className="narrow" onClick={workers}>
+            <Monitor />
+            Workers
+          </button>
+        )}
         {history && <button onClick={() => see("")}>Return to current</button>}
         <div className="grow" />
         <span>r{revision}</span>
@@ -903,80 +1058,77 @@ export default function Workspace({
         {panel === "builds" && (
           <Modal title="Build history" close={close}>
             {write && (
-              <button className="outline" onClick={() => show("workers")}>
+              <button className="outline" onClick={workers}>
                 <Monitor />
                 Manage workers
               </button>
             )}
             {buildError && <p role="alert">{buildError}</p>}
-            {!buildError && !p.builds.length && (
+            {!p.builds.length && !buildError && (
               <p>No builds yet. Compile with a paired TeX Live worker.</p>
             )}
-            {!buildError && latest?.status === "queued" && (
-              <p>Waiting for an available {latest.engine} worker.</p>
+            {[
+              { title: "Active", builds: p.builds.filter(isActive) },
+              {
+                title: "Finished",
+                builds: p.builds.filter((b) => !isActive(b)),
+              },
+            ].map(
+              ({ title, builds }) =>
+                builds.length > 0 && (
+                  <section key={title} aria-label={title + " builds"}>
+                    <h3>{title}</h3>
+                    {builds.map((b) => (
+                      <BuildRow
+                        key={b.id}
+                        build={b}
+                        expanded={b === latest}
+                        shown={b === build}
+                        view={() => {
+                          see(b.id);
+                          preview(true);
+                          assist(false);
+                          screen("preview");
+                          close();
+                        }}
+                        cancel={
+                          write
+                            ? () => run({ op: "cancel", id: b.id })
+                            : undefined
+                        }
+                        go={(line) => {
+                          open(main);
+                          close();
+                          setTimeout(() => editor.current?.go(line), 100);
+                        }}
+                      />
+                    ))}
+                  </section>
+                ),
             )}
-            {p.builds.map((b) => (
-              <section className="job" key={b.id}>
-                <div className="row between">
-                  <b className="row">
-                    <Dot status={b.status} />r{b.revision} · {b.engine} ·{" "}
-                    {b.status}
-                  </b>
-                  {b.artifact ? (
-                    <button
-                      onClick={() => {
-                        see(b.id);
-                        preview(true);
-                        assist(false);
-                        screen("preview");
-                        close();
-                      }}
-                    >
-                      View PDF
-                    </button>
-                  ) : (
-                    write &&
-                    ["queued", "running"].includes(b.status) && (
-                      <button onClick={() => run({ op: "cancel", id: b.id })}>
-                        Cancel
-                      </button>
-                    )
-                  )}
-                </div>
-                <small>
-                  {new Date(b.created).toLocaleString()} {b.version}
-                </small>
-                {b.log && (
-                  <details>
-                    <summary>Compiler log</summary>
-                    <pre>{b.log}</pre>
-                    {[...b.log.matchAll(/(?:main\.tex:|l\.)(\d+)/g)]
-                      .slice(0, 8)
-                      .map((m, i) => (
-                        <button
-                          key={i}
-                          onClick={() => {
-                            open(main);
-                            close();
-                            setTimeout(() => editor.current?.go(+m[1]), 100);
-                          }}
-                        >
-                          main.tex:{m[1]}
-                        </button>
-                      ))}
-                  </details>
-                )}
-              </section>
-            ))}
           </Modal>
         )}
         {panel === "workers" && (
           <Modal title="Compilation workers" close={close}>
+            {origin && (
+              <button className="outline" onClick={close}>
+                <ArrowLeft />
+                Back to build history
+              </button>
+            )}
             <p>
               Only pair a computer you trust. It will receive project sources
               for queued builds. Paste this private pairing code into the
               desktop app.
             </p>
+            {queued > 0 && (
+              <p role="note">
+                {queued === 1 ? "1 build is" : queued + " builds are"} already
+                queued and will start when a worker is available. Cancel in
+                Build history if you no longer need{" "}
+                {queued === 1 ? "it" : "them"}.
+              </p>
+            )}
             <button
               className="primary"
               onClick={() =>
@@ -986,6 +1138,7 @@ export default function Workspace({
               Pair computer
             </button>
             {key && <CopyValue value={location.origin + "#" + key} />}
+            {!p.workers.length && <p>No computers paired by you yet.</p>}
             {p.workers.map((w) => (
               <div className="row between" key={w.id}>
                 <div>
@@ -993,11 +1146,18 @@ export default function Workspace({
                   <br />
                   <small className="row">
                     <Dot status={w.status ?? "Offline"} />
-                    {w.status} {w.engines?.join(", ")}
+                    {w.status === "Busy" ? "Building" : w.status}{" "}
+                    {w.engines?.join(", ")}
                   </small>
                 </div>
                 {owner && (
-                  <button onClick={() => run({ op: "unpair", id: w.id })}>
+                  <button
+                    onClick={() => {
+                      // The code on display belongs to the newest worker.
+                      if (w === p.workers.at(-1)) link("");
+                      run({ op: "unpair", id: w.id });
+                    }}
+                  >
                     Revoke
                   </button>
                 )}

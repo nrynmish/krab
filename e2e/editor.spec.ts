@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openProject } from "./project";
 
 // Browser zoom scales device pixels up and the CSS viewport down.
 for (const zoom of [0.8, 1, 1.25, 2])
@@ -15,8 +16,7 @@ for (const zoom of [0.8, 1, 1.25, 2])
       },
     });
     const page = await context.newPage();
-    await page.goto("/");
-    await page.locator(".open-project").first().click();
+    await openProject(page);
     await expect(page.locator(".sync")).toHaveText("Saved");
     for (const size of ["12", "14", "20"]) {
       await page.getByRole("button", { name: "Settings" }).click();

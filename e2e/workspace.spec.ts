@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openProject } from "./project";
 test("create, edit in two tabs, reload and switch themes", async ({
   page,
   context,
@@ -38,8 +39,7 @@ test("Back and sign-out keep the editor open until the save is acknowledged", as
       });
     },
   );
-  await page.goto("/");
-  await page.locator(".open-project").first().click();
+  await openProject(page);
   const status = page.locator(".sync");
   await expect(status).toHaveText("Saved");
   const project = page.url();

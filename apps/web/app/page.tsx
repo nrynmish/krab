@@ -667,8 +667,8 @@ function Dashboard({
             </p>
             <p>
               Use ⌘ or Ctrl with K to find projects, F to search a file, and
-              Enter to compile. Pair an opted-in worker from the build panel for
-              full TeX Live output.
+              Enter to compile. Pair an opted-in worker from Workers in the
+              project toolbar for full TeX Live output.
             </p>
             <p>
               Save a version before major edits. Owners can restore a version
