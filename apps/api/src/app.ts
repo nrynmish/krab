@@ -15,6 +15,7 @@ import {
   card,
   details,
   change,
+  validate,
   type RecordProject,
 } from "./documents";
 import { setupSockets } from "./sync";
@@ -22,7 +23,7 @@ import { workerAPI } from "./workers";
 import { aiAPI, type Completion } from "./ai";
 import { healthAPI } from "./health";
 import type { Store, Objects } from "./storage";
-import { digest, expire, InputBudget } from "./queue";
+import { digest, expire, InputBudget, overdue } from "./queue";
 
 // Measure legacy assets outside the serialized writer. Read each digest once,
 // but charge it once per path. Enqueue checks the final transaction snapshot.
@@ -152,13 +153,11 @@ export async function api(
   app.get<{ Params: { id: string } }>("/api/projects/:id", async (req) => {
     const s = store.read(),
       me = principal(s, req.cookies.krab);
+    const { p } = access(s, me.id, req.params.id);
     const project = details(s, me.id, req.params.id);
     project.workers = project.workers.map((w) => ({
       ...w,
-      ...workerStatus(
-        w.id,
-        project.builds.some((b) => b.worker === w.id && b.status === "running"),
-      ),
+      ...workerStatus(p, w.id),
     }));
     const stamp = digest(
       JSON.stringify({
@@ -182,6 +181,8 @@ export async function api(
     requireThat(can(role, a.op), 403);
     if (a.op === "create" && a.kind === "asset") {
       requireThat(a.data);
+      // Check before storing. The write checks again.
+      validate([...p.files, a]);
       const bytes = Buffer.from(a.data, "base64");
       object = await objects.put(bytes);
       sizes = new Map([[object, bytes.length]]);
@@ -240,16 +241,10 @@ export async function api(
     };
   });
   const sweep = setInterval(() => {
-    if (
-      store
-        .read()
-        .projects.some((p) =>
-          p.jobs.some((j) => j.status === "running" && j.until! <= Date.now()),
-        )
-    )
+    if (store.read().projects.some((p) => p.jobs.some((j) => overdue(j))))
       void store
         .write((s) => {
-          for (const p of s.projects) expire(p.jobs);
+          for (const p of s.projects) expire(p.jobs, Date.now(), store.since());
         })
         .catch((e) => app.log.error(e));
   }, 5000);

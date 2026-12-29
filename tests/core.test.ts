@@ -2,8 +2,10 @@ import { it, expect } from "vitest";
 import { pathSchema, can } from "../packages/core/src/model";
 import {
   enqueue,
+  expire,
   authorize,
   claim,
+  complete,
   preview,
   publicBuild,
 } from "../apps/api/src/queue";
@@ -21,6 +23,20 @@ it("protects ownership and rejects unsafe paths", () => {
   expect(can("Viewer", "compile")).toBe(false);
   expect(can("Editor", "restore")).toBe(false);
   expect(can("Owner", "invite")).toBe(true);
+});
+it("records when a build ran, only for attempts that reported", () => {
+  const job = enqueue("p", 2, "lualatex", [{ path: "main.tex", text: "test" }]);
+  const tools = { lualatex: "1.0" };
+  expect(publicBuild(job)).not.toHaveProperty("started");
+  claim([job], "A", tools, 2048, 1);
+  expect(publicBuild(job).started).toBe(1);
+  expire([job], 40000);
+  expect(job.status).toBe("queued");
+  expect(publicBuild(job)).not.toHaveProperty("started");
+  claim([job], "B", tools, 2048, 50000);
+  complete(job, "done", "pdf");
+  expect(publicBuild(job)).toMatchObject({ started: 50000 });
+  expect(publicBuild(job).finished).toBeGreaterThan(50000);
 });
 it("leases once, retries abandoned jobs and fences expired results", () => {
   const job = enqueue("p", 2, "lualatex", [{ path: "main.tex", text: "test" }]);

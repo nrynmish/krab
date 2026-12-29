@@ -66,6 +66,13 @@ export function hub(store: Store, report: (error: unknown) => void = () => {}) {
         reject(c.socket, error);
       }
   }
+  // The state was replaced by one with edits that these editors never received.
+  // They reconnect and send what was not acknowledged.
+  store.onReload(() => {
+    const stale = [...connections];
+    connections.clear();
+    for (const c of stale) c.socket.close(1012, "Reconnect");
+  });
   function presence(file: string) {
     refresh();
     const group = [...connections].filter((c) => c.file === file);

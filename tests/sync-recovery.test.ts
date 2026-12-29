@@ -97,6 +97,59 @@ it("does not ack or broadcast a failed save or dependent frames queued behind it
   }
 });
 
+it("reconnects every editor when a save turns out to have been committed, and keeps one copy of the edit", async () => {
+  const { backend, db, join, viewer, current, edits } = await setup();
+  try {
+    const a = join(),
+      b = join(viewer.key);
+    const original = current().files[0].text;
+    const { save } = backend;
+    vi.spyOn(backend, "save").mockImplementationOnce(async (...args) => {
+      await save(...args);
+      throw Error("Connection lost");
+    });
+    a.submit(edits[0], 1);
+    await db.write(() => {});
+    // The author was told to try again. The reader never got the edit.
+    expect(a.code).toBe(1013);
+    expect(b.messages.some((m) => m.type === "edit")).toBe(false);
+    expect(b.code).toBe(1012);
+    const { revision } = current();
+    const again = join();
+    again.submit(edits[0], 1);
+    again.submit(edits[1], 2);
+    await db.write(() => {});
+    expect(
+      again.messages.filter((m) => m.type === "ack").map((m) => m.seq),
+    ).toEqual([1, 2]);
+    expect(current().revision).toBe(revision + 1);
+    expect(current().files[0].text).toBe("AB" + original);
+  } finally {
+    await db.close();
+  }
+});
+
+it("refuses text that the database cannot store without losing the document", async () => {
+  const { db, join, current } = await setup();
+  try {
+    const client = readDoc(current().files[0]);
+    let update = "";
+    client.on(
+      "update",
+      (b: Uint8Array) => (update = Buffer.from(b).toString("base64")),
+    );
+    client.getText("source").insert(0, "a\0b");
+    const before = structuredClone(current());
+    const a = join();
+    a.submit(update, 1);
+    await db.write(() => {});
+    expect(a.code).toBe(4003);
+    expect(current()).toEqual(before);
+  } finally {
+    await db.close();
+  }
+});
+
 it("keeps invalid frames, viewer edits and revoked membership terminal, distinguishing replaced files only for authorized users", async () => {
   const { db, join, viewer, room, edits, current, report } = await setup();
   try {

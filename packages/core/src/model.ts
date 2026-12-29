@@ -4,7 +4,9 @@ export type Engine = (typeof engines)[number];
 export type Role = "Owner" | "Editor" | "Viewer";
 export type Person = { id: string; name: string };
 export type Member = Person & { role: Role };
-export const title = z.string().trim().min(1).max(90);
+// PostgreSQL cannot store NUL or a lone surrogate in JSON.
+export const storable = (text: string) => !/[\0\p{Cs}]/u.test(text);
+export const title = z.string().trim().min(1).max(90).refine(storable);
 export const pathSchema = z
   .string()
   .max(180)
@@ -34,6 +36,10 @@ export type Build = {
   hash: string;
   engine: Engine;
   created: number;
+  // Set when a worker takes the job, and when it reports or the attempts run
+  // out. Absent in older builds.
+  started?: number;
+  finished?: number;
   status: "queued" | "running" | "failed" | "ready" | "cancelled";
   log: string;
   worker?: string;
@@ -48,7 +54,7 @@ export type Project = Card & {
   workers: {
     id: string;
     name: string;
-    status?: "Offline" | "Available" | "Busy";
+    status?: "Offline" | "Available" | "Busy" | "Paused" | "Unknown";
     engines?: string[];
   }[];
 };

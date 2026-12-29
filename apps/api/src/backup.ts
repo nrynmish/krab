@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { Objects, Store } from "./storage";
 import type { Workspace } from "./documents";
-import { digest } from "./queue";
+import { close, digest } from "./queue";
 
 function keys(data: Workspace) {
   const keys = new Set<string>();
@@ -18,6 +18,7 @@ function keys(data: Workspace) {
 export async function backup(db: Store, objects: Objects, folder: string) {
   const data = structuredClone(db.read());
   data.sessions = [];
+  delete data.writer;
   for (const p of data.projects) {
     p.invitations = [];
     p.workers = [];
@@ -27,8 +28,9 @@ export async function backup(db: Store, objects: Objects, folder: string) {
         j.log = "Cancelled during backup";
       }
       j.inputs = [];
-      delete j.lease;
-      delete j.until;
+      close(j);
+      delete j.accepted;
+      delete j.refunds;
     }
   }
   await mkdir(folder, { mode: 0o700 });

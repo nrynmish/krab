@@ -6,6 +6,10 @@ import {
 } from "../../../packages/core/src/model";
 export const digest = (s: string | Buffer) =>
   createHash("sha256").update(s).digest("hex");
+// A build log may contain characters that the database cannot store. Refusing
+// it would lose the result, so replace them.
+export const sanitize = (text: string) =>
+  text.replace(/[\0\p{Cs}]/gu, "\uFFFD");
 export type Input = {
   path: string;
   text?: string;
@@ -64,11 +68,37 @@ function checkInputs(inputs: Input[], legacy = false) {
   }
 }
 
+export const LEASE_MS = 30000;
+export const MAX_ATTEMPTS = 3;
+export const MAX_REFUNDS = 10;
+
+// Why a lease ended without a result. The value tells whether the cause may
+// give the attempt back and what the project is told.
+const causes = {
+  expired: [false, "Worker disconnected or timed out."],
+  // A worker gave the job up without a reason that excuses it.
+  released: [false, "The worker released the build."],
+  paused: [true, "The worker was paused."],
+  machine: [true, "The worker's computer could not run the build."],
+  undelivered: [true, "The build did not reach the worker."],
+  revoked: [true, "The worker was revoked."],
+  outage: [true, "The coordinator was unavailable."],
+  input: [true, "Unable to read a compilation input."],
+} as const satisfies Record<string, readonly [boolean, string]>;
+export type Cause = keyof typeof causes;
+
 export type Job = Build & {
   inputs: Input[];
   until?: number;
   lease?: string;
+  // The worker's session that claimed the job. Set and cleared with the lease.
+  session?: string;
+  // The lease whose result a worker delivered. Set only by an accepted finish.
+  accepted?: string;
+  // Claims that count towards the limit. Refunded ones have been taken off.
   attempts: number;
+  // The leases that gave their attempt back.
+  refunds?: { lease: string; cause: Cause }[];
 };
 export function enqueue(
   project: string,
@@ -92,26 +122,62 @@ export function enqueue(
     attempts: 0,
   };
 }
+export function close(job: Job) {
+  delete job.lease;
+  delete job.until;
+  delete job.session;
+}
 export function complete(job: Job, message: string, artifact?: string) {
   job.log = message;
   job.status = artifact ? "ready" : "failed";
   job.artifact = artifact;
+  job.finished = Date.now();
   job.inputs = [];
-  delete job.lease;
-  delete job.until;
+  close(job);
 }
-export function expire(jobs: Job[], now = Date.now(), worker?: string) {
-  for (const j of jobs)
-    if (
-      j.status === "running" &&
-      ((j.until ?? 0) <= now || j.worker === worker)
-    ) {
-      j.status = j.attempts >= 3 ? "failed" : "queued";
-      if (j.status === "failed") j.inputs = [];
-      j.log = "Worker disconnected or timed out.";
-      delete j.lease;
-      delete j.until;
-    }
+// End the current lease without a result. The refund, the end of the lease and
+// the next status are one change, so a lease that has ended cannot pay twice and
+// neither can a build that has a result.
+export function release(j: Job, cause: Cause, now = Date.now()) {
+  if (j.status !== "running") return;
+  const [excused, reason] = causes[cause];
+  const refunds = j.refunds ?? [];
+  const spent = refunds.length >= MAX_REFUNDS;
+  const { lease } = j;
+  if (excused && !spent && lease && !refunds.some((r) => r.lease === lease)) {
+    j.refunds = [...refunds, { lease, cause }];
+    j.attempts--;
+  }
+  close(j);
+  delete j.started;
+  const counted =
+    excused && spent
+      ? ` This attempt counts because ${MAX_REFUNDS} earlier ones did not.`
+      : "";
+  if (j.attempts >= MAX_ATTEMPTS) {
+    j.status = "failed";
+    j.finished = now;
+    j.inputs = [];
+    j.log = `${reason}${counted} Gave up after ${MAX_ATTEMPTS} attempts. Fix the cause and retry the build.`;
+  } else {
+    j.status = "queued";
+    j.log = `${reason}${counted} Waiting for a worker.`;
+  }
+}
+// The coordinator could not renew leases until `since`, so an older one may have
+// ended through no fault of its worker.
+export const interrupted = (j: Job, since: number) =>
+  j.until! - LEASE_MS < since;
+export const overdue = (j: Job, now = Date.now()) =>
+  j.status === "running" &&
+  // A lease cannot last longer than this unless the clock was set back.
+  ((j.until ?? 0) <= now || j.until! > now + LEASE_MS);
+export function expire(jobs: Job[], now = Date.now(), since = 0) {
+  for (const j of jobs) {
+    if (!overdue(j, now)) continue;
+    if (j.until! > now) j.until = now + LEASE_MS;
+    else release(j, interrupted(j, since) ? "outage" : "expired", now);
+  }
 }
 export function claim(
   jobs: Job[],
@@ -119,8 +185,9 @@ export function claim(
   versions: Partial<Record<Engine, string>>,
   freeMiB: number,
   now = Date.now(),
+  { since, session }: { since?: number; session?: string } = {},
 ) {
-  expire(jobs, now);
+  expire(jobs, now, since);
   if (
     freeMiB < 1024 ||
     jobs.some((j) => j.status === "running" && j.worker === worker)
@@ -139,8 +206,11 @@ export function claim(
     j.worker = worker;
     j.version = versions[j.engine];
     j.status = "running";
-    j.until = now + 30000;
+    j.started = now;
+    j.until = now + LEASE_MS;
     j.lease = randomUUID();
+    j.session = session;
+    j.log = "";
     j.attempts++;
     return j;
   }
@@ -161,6 +231,12 @@ export function authorize(
     "Lease expired",
   );
 }
+// A worker that never got the reply to its finish asks with its next beat. This
+// only reports what happened. The lease stays closed and a repeated finish is
+// still refused.
+export function delivered(j: Job | undefined, worker: string, lease: string) {
+  return !!j && j.worker === worker && j.accepted === lease;
+}
 export function preview(builds: Build[], revision: number) {
   return builds.find(
     (b) => b.revision === revision && b.status === "ready" && b.artifact,
@@ -170,7 +246,10 @@ export function publicBuild({
   inputs,
   until,
   lease,
+  session,
+  accepted,
   attempts,
+  refunds,
   ...b
 }: Job): Build {
   return b;

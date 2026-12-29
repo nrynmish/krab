@@ -6,6 +6,7 @@ import {
   pathSchema,
   binary,
   source,
+  storable,
   type Action,
   type FileInfo,
   type Invitation,
@@ -13,7 +14,14 @@ import {
   type Role,
   type Project,
 } from "../../../packages/core/src/model";
-import { digest, enqueue, expire, publicBuild, type Job } from "./queue";
+import {
+  close,
+  digest,
+  enqueue,
+  publicBuild,
+  release,
+  type Job,
+} from "./queue";
 export const token = () => randomBytes(32).toString("base64url");
 type Entry = FileInfo & {
   base?: string;
@@ -43,6 +51,8 @@ export type Workspace = {
   people: (Person & { subject: string })[];
   sessions: { key: string; id: string; expires: number }[];
   projects: RecordProject[];
+  // Identifies the write that saved this state. Set by the store.
+  writer?: string;
 };
 export const encode = (doc: Y.Doc) =>
   Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
@@ -64,6 +74,7 @@ function sourceMatchesHistory(file: Entry) {
 }
 export function entry(path: string, text = ""): Entry {
   requireThat(Buffer.byteLength(text) <= 1000000, 413, "File too large");
+  requireThat(storable(text), 400, "Unsupported characters in source text");
   text = text.replace(/\r\n?/g, "\n");
   const doc = new Y.Doc();
   doc.getText("source").insert(0, text);
@@ -88,6 +99,12 @@ export function append(p: RecordProject, file: Entry, data: string) {
     text.toString().length === text.length,
     400,
     "Only plain source text is supported",
+  );
+  // A demo file may already contain them. Let its owner edit them out.
+  requireThat(
+    storable(text.toString()) || !storable(file.text ?? ""),
+    400,
+    "Unsupported characters in source text",
   );
   file.text = text.toString();
   file.updates!.push(data);
@@ -223,7 +240,7 @@ function checkpoint(p: RecordProject, name: string) {
     files: structuredClone(p.files),
   });
 }
-function validate(files: Entry[]) {
+export function validate(files: Pick<Entry, "path" | "kind">[]) {
   requireThat(
     files.length <= 200 &&
       new Set(files.map((f) => f.path.toLowerCase())).size === files.length,
@@ -339,11 +356,16 @@ export function change(
       return;
     case "cancel": {
       const j = p.jobs.find((j) => j.id === a.id);
-      requireThat(j && ["running", "queued"].includes(j.status));
+      requireThat(j, 404, "Build not found");
+      if (j.status === "cancelled") return;
+      requireThat(
+        j.status === "running" || j.status === "queued",
+        409,
+        "Build already finished",
+      );
       j.status = "cancelled";
       j.inputs = [];
-      delete j.lease;
-      delete j.until;
+      close(j);
       return;
     }
     case "snapshot":
@@ -409,7 +431,7 @@ export function change(
   touch(p);
 }
 function unpair(p: RecordProject, id: string) {
-  expire(p.jobs, Date.now(), id);
+  for (const j of p.jobs) if (j.worker === id) release(j, "revoked");
   p.workers = p.workers.filter((w) => w.id !== id);
 }
 export function accept(s: Workspace, user: string, key: string) {
