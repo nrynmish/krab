@@ -8,15 +8,19 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 
 ENGINES = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
 MAX_TRANSPORT_BYTES = 72_000_000
 MAX_INPUT_BYTES = 48 * 1024 * 1024
+COMPILE_SECONDS = 110
+TOTAL_SECONDS = 120
 INPUT_ERROR = "Compilation inputs exceed 48 MiB. Remove files or compress assets and compile again."
 
 
 def read_job(stream):
-    payload = stream.read(MAX_TRANSPORT_BYTES + 1)
+    # One line. The host keeps the stream open for as long as it wants the build.
+    payload = stream.readline(MAX_TRANSPORT_BYTES + 2).removesuffix(b"\n")
     if len(payload) > MAX_TRANSPORT_BYTES:
         raise ValueError("Encoded compilation request exceeds 72 MB. Remove files or compress assets.")
     return json.loads(payload)
@@ -62,7 +66,7 @@ def compile_job(job):
                 "-halt-on-error", "-file-line-error", "main.tex"]
         with tempfile.TemporaryFile() as log:
             result = subprocess.run(args, cwd=root, stdin=subprocess.DEVNULL, stdout=log,
-                                    stderr=subprocess.STDOUT, timeout=110, check=False)
+                                    stderr=subprocess.STDOUT, timeout=COMPILE_SECONDS, check=False)
             log.seek(max(0, log.tell() - 60000))
             output = {"log": log.read().decode("utf-8", "replace")}
         pdf = root / "main.pdf"
@@ -73,11 +77,29 @@ def compile_job(job):
         return output
 
 
+def finish(output):
+    """Print the only result and end the container, whatever is still running."""
+    signal.alarm(0)
+    print(json.dumps(output), flush=True)
+    os._exit(0)
+
+
+def stop_with(stream):
+    """End the container when the host closes its input or disappears."""
+    stream.read(1)
+    os._exit(1)
+
+
 if __name__ == "__main__":
-    signal.alarm(120)
+    # This process is PID 1, which ignores signals that have no handler.
+    signal.signal(signal.SIGALRM, lambda *_: finish({"log": "Build timed out"}))
+    signal.alarm(TOTAL_SECONDS)
     try:
-        print(json.dumps(compile_job(read_job(sys.stdin.buffer))))
+        job = read_job(sys.stdin.buffer)
+        threading.Thread(target=stop_with, args=[sys.stdin.buffer], daemon=True).start()
+        output = compile_job(job)
     except subprocess.TimeoutExpired:
-        print(json.dumps({"log": "Build timed out"}))
+        output = {"log": "Build timed out"}
     except Exception as error:
-        print(json.dumps({"log": "Build stopped. " + str(error)[:500]}))
+        output = {"log": "Build stopped. " + str(error)[:500]}
+    finish(output)

@@ -1,8 +1,11 @@
 const invoke = window.__TAURI__.core.invoke;
 const el = (id) => document.getElementById(id);
 const report = (text) => (el("status").textContent = String(text));
+// The epoch tells this page which click is current. The session is the worker's
+// ID for that activation, so a late command cannot reach a newer one.
 let epoch = 0,
-  active = false;
+  active = false,
+  session;
 invoke("detect").then(
   (has) =>
     (el("detected").textContent = has
@@ -18,19 +21,31 @@ function controls(on) {
       : "Contribute";
   el("install").disabled = active;
 }
-async function pause() {
+// Retire the session before waiting for anything.
+function retire() {
+  const old = session;
+  session = undefined;
   ++epoch;
   controls(false);
-  report("Paused");
-  await invoke("pause");
+  return old;
 }
-el("disconnect").onclick = async () => {
-  await pause();
+// Forget the pairing code and accept a new one.
+function unpair() {
   el("pair").disabled = false;
   el("pair").value = "";
   el("disconnect").disabled = true;
   controls(false);
+}
+async function pause() {
+  const old = retire();
+  report("Paused");
+  if (old !== undefined) await invoke("pause", { session: old });
+}
+el("disconnect").onclick = async () => {
+  const stopped = pause();
+  unpair();
   report("Disconnected");
+  await stopped;
 };
 el("connect").onclick = async () => {
   if (active) return pause();
@@ -40,34 +55,35 @@ el("connect").onclick = async () => {
   el("install").disabled = true;
   report("Checking isolation…");
   const current = ++epoch;
-  let versions;
+  let id;
   try {
-    versions = await invoke("enable");
+    id = await invoke("enable", { pair });
   } catch (e) {
+    if (current !== epoch) return;
     controls(false);
     report(e);
     return;
   } finally {
     el("connect").disabled = false;
   }
-  if (current !== epoch) return invoke("pause");
+  if (current !== epoch) return invoke("pause", { session: id });
+  session = id;
   el("pair").disabled = true;
   el("disconnect").disabled = false;
   controls(true);
   while (current === epoch) {
-    let text;
+    let result;
     try {
-      text = await invoke("tick", { pair, versions });
+      result = await invoke("tick", { session: id });
     } catch (e) {
-      text = String(e);
-      if (text.includes("revoked")) {
-        controls(false);
-        report(text);
-        return;
-      }
+      result = { state: "error", message: e };
     }
-    if (current !== epoch) break;
-    report(text);
+    if (current !== epoch) return;
+    // The worker has ended this session, so stop showing it as active.
+    if (["revoked", "denied", "stopped"].includes(result.state)) retire();
+    if (result.state === "revoked") unpair();
+    report(result.message);
+    if (current !== epoch) return;
     await new Promise((resolve) => setTimeout(resolve, 5000));
   }
 };
