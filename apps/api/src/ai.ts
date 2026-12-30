@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import { access } from "./documents";
-import { principal } from "./identity";
+import { caller, principal } from "./identity";
 import type { Store } from "./storage";
 import { requireThat } from "../../../packages/core/src/model";
 import { Readable } from "node:stream";
@@ -54,7 +54,12 @@ export function aiAPI(
   complete?: Completion,
 ) {
   const counts = new Map<string, number[]>();
-  app.post("/api/assist", async (req, res) => {
+  const options = {
+    // The longest prompt and turns, with every character escaped in JSON.
+    bodyLimit: 120000,
+    onRequest: caller(app, store),
+  };
+  app.post("/api/assist", options, async (req, res) => {
     const s = store.read(),
       me = principal(s, req.cookies.krab);
     const a = input.parse(req.body),

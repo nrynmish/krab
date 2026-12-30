@@ -1,0 +1,53 @@
+# Unsigned installers of the desktop worker, to try out. Nothing is published.
+name: Desktop packages
+on: workflow_dispatch
+permissions:
+  contents: read
+env:
+  TAURI_CLI: 2.13.1
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    # The oldest Ubuntu with WebKitGTK 4.1. Programs built here also start on
+    # newer systems, but not the other way round.
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl file git patchelf wget xdg-utils \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: cargo install tauri-cli --locked --version "$TAURI_CLI"
+      - run: cargo test --locked
+        working-directory: apps/agent/src-tauri
+      - run: cargo tauri build --bundles deb,appimage -- --locked
+        working-directory: apps/agent/src-tauri
+      - run: |
+          for package in deb/*.deb; do dpkg-deb -I "$package"; dpkg-deb -c "$package"; done
+          sha256sum deb/*.deb appimage/*.AppImage
+        working-directory: apps/agent/src-tauri/target/release/bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krab-worker-linux-unsigned
+          if-no-files-found: error
+          path: |
+            apps/agent/src-tauri/target/release/bundle/deb/*.deb
+            apps/agent/src-tauri/target/release/bundle/appimage/*.AppImage
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install tauri-cli --locked --version $env:TAURI_CLI
+      - run: cargo tauri build --bundles nsis -- --locked
+        working-directory: apps/agent/src-tauri
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krab-worker-windows-unsigned
+          if-no-files-found: error
+          path: apps/agent/src-tauri/target/release/bundle/nsis/*.exe

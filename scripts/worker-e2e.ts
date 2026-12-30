@@ -1,12 +1,24 @@
 // Run the real desktop worker, coordinator and Docker sandbox with a proxy
-// between them that injects network failures. Needs Docker, the managed TeX Live
+// between them that injects network failures. The last scenarios pair computers
+// with an account instead and have no proxy. Needs Docker, the managed TeX Live
 // image and a Rust toolchain, so CI does not run it.
 //
 //   node --import tsx scripts/worker-e2e.ts [scenario…]
 import assert from "node:assert/strict";
-import { fork, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import {
+  execFileSync,
+  fork,
+  spawn,
+  type ChildProcess,
+} from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import {
   createServer,
   request as forward,
@@ -15,30 +27,18 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
+import { resolve as absolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { api } from "../apps/api/src/app";
 import { change, createProject } from "../apps/api/src/documents";
-import { digest } from "../apps/api/src/queue";
+import { digest, type Job } from "../apps/api/src/queue";
 import { local, sqlite, store } from "../apps/api/src/storage";
+import { compileWorker, containers, startWorker, type Driver } from "./driver";
 
 const origin = "http://127.0.0.1";
-const [mode, folder, listen] = process.argv.slice(2);
-if (mode === "--serve") {
-  // A coordinator in its own process, so that it can be killed.
-  const db = await store(sqlite(folder + "/krab.db"));
-  const app = await api(db, local(folder + "/objects"), { origin });
-  process.on("message", async () => {
-    const [p] = db.read().projects;
-    await db.write((s) =>
-      change(s, "owner", p.id, { op: "unpair", id: p.workers[0].id }),
-    );
-  });
-  process.on("disconnect", () => process.exit());
-  await app.listen({ host: "127.0.0.1", port: Number(listen) });
-  process.send!((app.server.address() as AddressInfo).port);
-} else await main();
-
+/** What a test asks of the coordinator's process. */
+type Call = "unpair" | "compile" | "code" | "expire" | "jobs" | "remove";
 type Fault =
   | { status: number }
   | "reset" // Half of the request arrives.
@@ -194,11 +194,28 @@ async function main() {
       check: (run) => assert.equal(run.passed("finish"), 1),
     },
   };
+  const plays: Record<
+    string,
+    (worker: string, log: string[]) => Promise<void>
+  > = {
+    ...Object.fromEntries(
+      Object.entries(scenarios).map(([name, scenario]) => [
+        name,
+        (worker: string, log: string[]) => play(worker, scenario, log),
+      ]),
+    ),
+    ...Object.fromEntries(
+      Object.entries(accounts).map(([name, run]) => [
+        name,
+        (worker: string, log: string[]) => host(worker, run, log),
+      ]),
+    ),
+  };
   const chosen = process.argv.slice(2);
-  const names = Object.keys(scenarios).filter(
+  const names = Object.keys(plays).filter(
     (name) => !chosen.length || chosen.some((part) => name.includes(part)),
   );
-  const worker = compile();
+  const worker = compileWorker();
   let failed = 0;
   const queue = [...names];
   // Every build may use 0.4 cores and 1 GiB.
@@ -207,7 +224,7 @@ async function main() {
       const start = Date.now();
       const log: string[] = [];
       try {
-        await play(worker, scenarios[name], log);
+        await plays[name](worker, log);
         console.log(`PASS ${name} (${seconds(start)} s)`);
       } catch (error) {
         failed++;
@@ -221,30 +238,38 @@ async function main() {
   process.exit(failed || !names.length ? 1 : 0);
 }
 
+/** `root` is where the source of another version was unpacked. */
+async function serve(dir: string, listen = 0, root?: string) {
+  const server = fork(
+    root ? root + "/scripts/worker-e2e.ts" : fileURLToPath(import.meta.url),
+    ["--serve", dir, String(listen)],
+    { execArgv: ["--import", "tsx", "--no-warnings"], cwd: root },
+  );
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once("message", (value) => resolve(value as number));
+    server.once("exit", () => reject(Error("Coordinator ended")));
+  });
+  return { server, port };
+}
+
+// The last version that does not know computers of an account.
+const OLD = "203b6fe";
+function unpack(root: string) {
+  mkdirSync(root);
+  const paths = ["apps/api", "packages", "scripts", "package.json"];
+  const archive = execFileSync("git", ["archive", OLD, ...paths], {
+    maxBuffer: 1 << 28,
+  });
+  execFileSync("tar", ["-x", "-C", root], { input: archive });
+  symlinkSync(absolute("node_modules"), root + "/node_modules");
+}
+
 function seconds(start: number) {
   return Math.round((Date.now() - start) / 1000);
 }
 
-function compile() {
-  const manifest = "apps/agent/src-tauri/Cargo.toml";
-  const args = ["test", "--locked", "--no-run", "--message-format=json"];
-  const built = spawnSync("cargo", [...args, "--manifest-path", manifest], {
-    encoding: "utf8",
-    maxBuffer: 1 << 28,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  assert.equal(built.status, 0);
-  const executable = built.stdout
-    .split("\n")
-    .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line).executable)
-    .findLast(Boolean);
-  assert(executable);
-  return executable as string;
-}
-
 /** A document that takes a while, or whose PDF is about 6 MB. */
-function sources(scenario: Scenario) {
+function sources(scenario: Pick<Scenario, "work" | "large">) {
   const spin = `\\newcount\\n\\loop\\ifnum\\n<${(scenario.work ?? 0) * 4_000_000}\\advance\\n by 1\\repeat`;
   const embed = `\\pdfcompresslevel=0 \\immediate\\pdfobj stream file {blob.png}\\pdfrefobj\\pdflastobj`;
   return `\\documentclass{article}\\begin{document}${scenario.large ? embed : ""}${spin} Done.\\end{document}`;
@@ -317,17 +342,9 @@ async function play(worker: string, scenario: Scenario, log: string[]) {
       await gone;
     },
     async start() {
-      server = fork(
-        fileURLToPath(import.meta.url),
-        ["--serve", dir, String(port)],
-        { execArgv: ["--import", "tsx", "--no-warnings"] },
-      );
-      port = await new Promise<number>((resolve, reject) => {
-        server!.once("message", (value) => resolve(value as number));
-        server!.once("exit", () => reject(Error("Coordinator ended")));
-      });
+      ({ server, port } = await serve(dir, port));
     },
-    revoke: () => void server!.send("unpair"),
+    revoke: () => void server!.send("unpair" satisfies Call),
     pause: () => void child.stdin!.end(),
     logged: (text) => output.includes(text),
     building: () => containers(child.pid!).length > 0 && run.passed("beat") > 0,
@@ -455,9 +472,280 @@ async function play(worker: string, scenario: Scenario, log: string[]) {
   }
 }
 
-/** The containers of one worker process. */
-function containers(pid: number) {
-  const args = ["ps", "-aq", "--filter", `name=^krab-${pid}-`];
-  const { stdout } = spawnSync("docker", args, { encoding: "utf8" });
-  return stdout.split("\n").filter(Boolean);
+type Stage = {
+  ask<T>(call: Call): Promise<T>;
+  /** The pairing code that the interface shows. */
+  code(): Promise<string>;
+  /** A computer with its own folder, or that of an earlier one. */
+  computer(name: string): Driver;
+  /** Whether that computer has a pairing on its disk. */
+  saved(name: string): boolean;
+  /** Kill the coordinator and start this version in its place. */
+  replace(version: "old" | "new"): Promise<void>;
+  until(what: string, done: () => unknown, seconds?: number): Promise<void>;
+};
+const reached = (computer: Driver, state: string) =>
+  computer.steps.some((step) => step.state === state);
+
+/** Computers that are paired with an account, without a proxy in between. */
+const accounts: Record<string, (stage: Stage) => Promise<void>> = {
+  async "a computer is paired with an account and remembers it"(stage) {
+    const { ask, code, computer, until } = stage;
+    const first = computer("laptop");
+    const refusals = () =>
+      first.steps.filter((step) => step.state === "error").length;
+    const valid = await code();
+    first.send("connect " + valid.replace(/pair_.*/, "pair_" + "x".repeat(22)));
+    await until("an unknown code is refused", () => refusals() === 1);
+    await ask("expire");
+    first.send("connect " + valid);
+    await until("an expired code is refused", () => refusals() === 2);
+    assert(!reached(first, "paired"));
+    const next = await code();
+    first.send("connect " + next);
+    await until("the first build", () => reached(first, "completed"));
+    assert.equal(await first.stop(), 0);
+    // A code works once. The computer keeps a key of its own instead.
+    const other = computer("desktop");
+    other.send("connect " + next);
+    await until("a used code is refused", () => reached(other, "error"));
+    await ask("compile");
+    const again = computer("laptop");
+    await until("the second build", () => reached(again, "completed"));
+    assert(!reached(again, "paired"));
+    const jobs = await ask<Job[]>("jobs");
+    assert.deepEqual(
+      jobs.map((j) => [j.status, j.attempts]),
+      [
+        ["ready", 1],
+        ["ready", 1],
+      ],
+    );
+    for (const { output } of [first, again, other])
+      for (const secret of [valid, next])
+        assert(!output().includes(secret.split("#")[1]));
+  },
+  async "a killed computer's build goes to another one"(stage) {
+    const { ask, code, computer, until } = stage;
+    const first = computer("laptop");
+    first.send("connect " + (await code()));
+    // Containers also run to look for compilers, before there is a job.
+    await until("the job", async () => {
+      const [{ status }] = await ask<Job[]>("jobs");
+      return status === "running" && containers(first.pid).length;
+    });
+    first.kill();
+    await first.ended;
+    // The container ends with its input, although nobody is left to remove it.
+    await until("the container ends", () => !containers(first.pid).length);
+    const second = computer("desktop");
+    second.send("connect " + (await code()));
+    await until("the build", () => reached(second, "completed"), 90);
+    const [{ status, attempts, log }] = await ask<Job[]>("jobs");
+    assert.deepEqual(
+      { status, attempts },
+      { status: "ready", attempts: 2 },
+      log,
+    );
+  },
+  async "two computers share the builds of an account"(stage) {
+    const { ask, code, computer, until } = stage;
+    for (let n = 0; n < 3; n++) await ask("compile");
+    const both = [computer("laptop"), computer("desktop")];
+    for (const each of both) {
+      each.send("connect " + (await code()));
+      await until("it is paired", () => reached(each, "paired"));
+    }
+    const completed = (each: Driver) =>
+      each.steps.filter((step) => step.state === "completed").length;
+    await until(
+      "all builds",
+      () => completed(both[0]) + completed(both[1]) === 4,
+      90,
+    );
+    const jobs = await ask<Job[]>("jobs");
+    for (const { status, attempts, log } of jobs)
+      assert.deepEqual(
+        { status, attempts },
+        { status: "ready", attempts: 1 },
+        log,
+      );
+    assert.equal(new Set(jobs.map((j) => j.worker)).size, 2);
+    // Nobody built what the other one had.
+    assert(both.every(completed));
+  },
+  async "a pairing outlives an old version of the server, but not a removal"(
+    stage,
+  ) {
+    const { ask, code, computer, until, saved, replace } = stage;
+    const count = (each: Driver, state: string, text = "") =>
+      each.steps.filter(
+        (step) => step.state === state && String(step.message).includes(text),
+      ).length;
+    const unknown = "does not recognize this computer right now";
+    const refusals = (each: Driver) =>
+      count(each, "coordinator-failure", unknown);
+    const first = computer("laptop");
+    first.send("connect " + (await code()));
+    await until("the first build", () => reached(first, "completed"));
+
+    // The deployment is undone. The old version answers 401.
+    await replace("old");
+    await until("several refusals", () => refusals(first) >= 3);
+    assert(saved("laptop") && !reached(first, "revoked"));
+    // Nobody touches the computer. It goes on when the new version is back.
+    await replace("new");
+    await ask("compile");
+    await until("the second build", () => count(first, "completed") === 2);
+
+    // The app is started while the old version runs.
+    await replace("old");
+    assert.equal(await first.stop(), 0);
+    const second = computer("laptop");
+    await until("a refusal", () => refusals(second) >= 1);
+    second.send("pause");
+    await until("the pause", () => reached(second, "paused"));
+    assert(saved("laptop"));
+    await replace("new");
+    await ask("compile");
+    second.send("resume");
+    await until("the third build", () => reached(second, "completed"));
+
+    // Its person removes it on the website, which is final.
+    await ask("remove");
+    await until("the revocation", () => reached(second, "revoked"));
+    assert(!saved("laptop"));
+    second.send("connect " + (await code()));
+    await ask("compile");
+    await until("the fourth build", () => count(second, "completed") === 2);
+    assert(saved("laptop"));
+  },
+};
+
+async function host(
+  executable: string,
+  run: (stage: Stage) => Promise<void>,
+  log: string[],
+) {
+  const dir = mkdtempSync(tmpdir() + "/krab-e2e-");
+  const db = await store(sqlite(dir + "/krab.db"));
+  await db.write((s) => {
+    s.people.push({ id: "owner", name: "Owner", subject: "test:owner" });
+    s.sessions.push({
+      id: "owner",
+      key: digest("owner"),
+      expires: Date.now() + 3600_000,
+    });
+    const p = createProject("owner", "End to end");
+    p.files.find((f) => f.path === "main.tex")!.text = sources({ work: 6 });
+    s.projects.push(p);
+    change(s, "owner", p.id, { op: "compile", engine: "pdflatex" });
+  });
+  await db.close();
+  const started = await serve(dir);
+  const { port } = started;
+  let { server } = started;
+  const computers: Driver[] = [];
+  const stage: Stage = {
+    ask: (call) =>
+      new Promise((resolve) => {
+        const answered = (message: unknown) => {
+          if (!(call in (message as object))) return;
+          server.off("message", answered);
+          resolve((message as Record<string, never>)[call]);
+        };
+        server.on("message", answered);
+        server.send(call);
+      }),
+    code: async () => `${origin}:${port}#${await stage.ask<string>("code")}`,
+    computer(name) {
+      mkdirSync(dir + "/" + name, { recursive: true });
+      const started = startWorker(executable, {
+        KRAB_E2E_STAY: "1",
+        KRAB_E2E_DIR: dir + "/" + name,
+      });
+      computers.push(started);
+      return started;
+    },
+    saved: (name) => existsSync(`${dir}/${name}/pairing.json`),
+    async replace(version) {
+      const gone = new Promise((resolve) => server.once("exit", resolve));
+      server.kill("SIGKILL");
+      await gone;
+      const root = dir + "/old-version";
+      if (version === "old" && !existsSync(root)) unpack(root);
+      const next = await serve(dir, port, version === "old" ? root : undefined);
+      server = next.server;
+    },
+    async until(what, done, limit = 60) {
+      const start = Date.now();
+      while (!(await done())) {
+        assert(Date.now() - start < limit * 1000, "Timed out: " + what);
+        await sleep(200);
+      }
+    },
+  };
+  try {
+    await run(stage);
+    for (const computer of computers) {
+      if (computer.running()) assert.equal(await computer.stop(), 0);
+      assert.deepEqual(containers(computer.pid), []);
+    }
+  } finally {
+    for (const computer of computers) {
+      log.push(...(computer.output().match(/^(STEP|krab-worker).*\n/gm) ?? []));
+      computer.kill();
+    }
+    server.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
+
+const [mode, folder, listen] = process.argv.slice(2);
+if (mode === "--serve") {
+  // A coordinator in its own process, so that it can be killed.
+  const db = await store(sqlite(folder + "/krab.db"));
+  const app = await api(db, local(folder + "/objects"), { origin });
+  const [{ id, workers }] = db.read().projects;
+  const calls: Record<Call, () => Promise<unknown>> = {
+    unpair: () =>
+      db.write((s) =>
+        change(s, "owner", id, { op: "unpair", id: workers[0].id }),
+      ),
+    compile: () =>
+      db.write((s) =>
+        change(s, "owner", id, { op: "compile", engine: "pdflatex" }),
+      ),
+    // As the button "Connect a computer" does.
+    code: async () => {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/devices",
+        headers: { origin, cookie: "krab=owner" },
+        payload: {},
+      });
+      return response.json().code;
+    },
+    expire: () =>
+      db.write((s) => {
+        for (const code of s.codes!) code.expires = Date.now();
+      }),
+    jobs: async () => db.read().projects[0].jobs,
+    // As the button "Remove" does.
+    remove: async () => {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/devices/remove",
+        headers: { origin, cookie: "krab=owner" },
+        payload: { id: db.read().devices![0].id },
+      });
+      return response.statusCode;
+    },
+  };
+  process.on("message", async (call: Call) =>
+    process.send!({ [call]: (await calls[call]()) ?? null }),
+  );
+  process.on("disconnect", () => process.exit());
+  await app.listen({ host: "127.0.0.1", port: Number(listen) });
+  process.send!((app.server.address() as AddressInfo).port);
+} else await main();

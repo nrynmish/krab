@@ -11,14 +11,33 @@ The public types and runtime action validation live in [model.ts](../packages/co
 | GET or POST /api/auth/* | Auth.js handlers for Google and GitHub |
 | GET /api/finish | Exchange provider identity for an invite-gated session |
 | POST /api/logout, /api/profile | Revoke current session or update display name |
-| POST /api/projects, /api/accept | Create a private project or redeem a single-use invite |
+| POST /api/projects | Create a private project |
+| POST /api/invitation | What an invitation offers: project, role and who invites. Changes nothing |
+| POST /api/accept | Join a project with a single-use invitation. See [Joining and leaving](#joining-and-leaving) |
 | GET /api/projects/:id | Return project details and a change stamp. Pass the previous stamp as since to skip an unchanged payload |
 | POST /api/projects/:id | Apply an Action. Only invitation and pairing creation return a secret key |
 | GET /api/download/:id/pdf/:build, /api/download/:id/asset/:file | Retrieve an authorized object |
-| GET /api/export/:id | Download the current source tree and base64 assets as JSON |
+| GET /api/export/:id | Download the current source tree and base64 assets as JSON. The answer is complete or an error: 409 names a file that is missing or damaged in storage, 413 above 512 MiB, 429 for more than two exports of one person at a time, 503 for more than six in total or if a file cannot be read, 507 at a storage limit |
 | POST /api/assist | Stream server-sent events for a validated selection and project revision |
 | WS /api/live?project=…&file=… | One authenticated room for a source file |
-| POST /api/worker | Project-scoped bearer token. Accepts poll, beat, finish and pause |
+| GET /api/devices, POST /api/devices | List the caller's own computers, or create a pairing code |
+| POST /api/devices/remove | Remove one of the caller's own computers |
+| POST /api/worker | Bearer key of a computer or a project worker. Accepts poll, beat, finish, pause and leave. Accepts pair without a key |
+| GET /api/admin, POST /api/admin | Usage, workers and builds, and interventions. Founders only. Anyone else gets 404 |
+
+## Request bodies
+
+The coordinator checks who is asking before it reads a body, and checks again before it acts. Unknown routes, and `/api/admin` for everyone but founders, answer 404 without reading one. A Viewer may send only small requests to a project.
+
+| Route | Largest body |
+| --- | --- |
+| /api/worker | 21 MB, and 2000 bytes without a key |
+| /api/projects/:id | 8.2 MB, enough for a file of 6 MB or 1 MB of text |
+| /api/assist | 120 kB |
+| /api/devices, /api/devices/remove | 1 kB |
+| All others | 10 kB |
+
+Larger ones get 413, whether they declare their size or not. JSON over 10 kB may have at most 1000 characters outside its strings, otherwise it gets 400. There are no multipart routes. They get 415. If a refused body is within the limit, the rest of it is read and discarded, so that a worker can read a 401 or 410. Otherwise the connection closes.
 
 ## Editor messages
 
@@ -38,7 +57,31 @@ A restore checks the expected project revision and verifies each saved source ag
 
 ## Worker messages
 
-Pairing codes contain the coordinator origin, a hash sign and a random worker token. Only the token goes into the Authorization header after Bearer. Use HTTPS outside a local demo. Never include the token in a request URL.
+A worker authenticates with a key in the Authorization header after Bearer. Only its digest is stored. Use HTTPS outside a local demo. Never include a key or a pairing code in a request URL.
+
+### Joining and leaving
+
+Only POST /api/accept joins a project. The page asks first, and tells an Editor that their connected computers will build the project. The key of an invitation is sent in a body, never in a URL that a server could log.
+
+- An invitation works once. The same member may repeat the request, for example after a lost response. Everybody else gets 410, and so does a person who has left or was removed.
+- Signing in with an invitation may create the account, but does not join. The invitation is then reserved for that account.
+- The action `leave` is for every member except the owner, who gets 403. A project always has exactly one owner. It closes the person's live connections, ends the leases of their computers with cause `revoked`, which puts those builds back into the queue, and revokes their project keys. Builds they asked for stay.
+
+### Pairing a computer
+
+A signed-in person creates a code with POST /api/devices. It is `pair_` and 128 random bits, shown as the coordinator origin, a hash sign and the code. It works once and for ten minutes. A new code replaces the person's previous one. Only its digest is stored.
+
+The desktop app sends pair with code and name, and gets `{"key":…,"device":{"id":…,"name":…}}`. Unknown, used and expired codes all get 401 with the same message. After 30 failures within a minute further failures get 429. A valid code always works. Requests without a key may have at most 2000 bytes.
+
+A computer belongs to the person who paired it. It gets builds from every project where that person is an Owner or Editor at that moment, the oldest first and one at a time, and never from another project. Removing the computer, or its person losing the role, ends its lease with cause `revoked`, which gives the attempt back. If the project is deleted, the lease is gone and the worker gets 409. A person may pair 20 computers.
+
+Send leave to remove the computer itself, as Disconnect does. A repetition gets 410.
+
+A key that was revoked on purpose gets 410 with `{"error":…,"code":"revoked"}`. Only this makes the app delete its pairing. Any other key gets 401 with code `unknown`, after the coordinator has compared its memory with the database, at most once in five seconds for all such requests together. If that fails, the answer is 503. The coordinator remembers the latest 1,000 revoked keys for a year. Coordinators from before this answer 401 in both cases.
+
+Project workers from before this keep working. Their pairing code is the origin, a hash sign and the key itself, which belongs to one project and does not expire until it is revoked. They cannot send leave, because several computers may share that key.
+
+### Requests
 
 1. Send poll with freeMiB, versions keyed by engine and optionally session. A worker gets at most one live job. Waiting jobs use first compatible poll order. The response contains job set to null or a job with id, lease, engine, revision, hash and an array of files. Each file contains a relative path and base64 data.
 2. Send beat with id and lease during execution and until finish is answered. The agent renews every seven seconds. The lease expires after 30 seconds, counted from when the coordinator assigned or renewed it, so loading and sending the files uses it up too. A cancelled job rejects results.
@@ -88,7 +131,7 @@ Each lease gives back at most one attempt and each job at most ten. The job reco
 | Unknown | The coordinator became able to save less than 90 seconds ago and has not heard from it since it started |
 | Offline | None of these |
 
-Refused requests do not count. Each session is tracked separately, so an old one cannot change what a newer one shows. A revoked worker is removed from the list and gets 401.
+Refused requests do not count. Each session is tracked separately, so an old one cannot change what a newer one shows. A revoked worker is removed from the list and gets 410.
 
 ### Cancelling
 
@@ -101,7 +144,10 @@ Any request can be handled without its response arriving. A lease accepts one fi
 | Response | What the agent does |
 | --- | --- |
 | No connection, lost or cut off response, 408, 425, 429, 5xx | Try again while the lease is safe |
-| 401, 403 | End the session |
+| 410 with code `revoked` | End the session and delete the pairing |
+| 401 | Try again while the lease is safe. Without a build, ask again after 5 to 60 seconds. After five minutes end the session and keep the pairing |
+| 403 | End the session and keep the pairing |
+| 404, 405, 3xx, 410 without the code, or an answer that is not KRAB's | Give up a build. Otherwise as for 401 |
 | 409 | Give up the job. For a repeated finish, ask with a beat first |
 | Other status, or a success without a `job` field | Give up the job without repeating the request |
 

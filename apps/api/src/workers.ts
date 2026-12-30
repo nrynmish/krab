@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { engines, requireThat } from "../../../packages/core/src/model";
 import {
@@ -19,7 +19,12 @@ import {
   type Cause,
   type Job,
 } from "./queue";
+import { turns } from "./bodies";
+import { deviceAPI, jobsOf, opens, redeem, remove } from "./devices";
+import { lookup } from "./identity";
+import { retired } from "./revocations";
 import type { RecordProject, Workspace } from "./documents";
+import { QuotaError } from "./ledger";
 import type { Objects, Store } from "./storage";
 const lease = z.object({ id: z.uuid(), lease: z.uuid() });
 // Chosen by the worker for one activation, and again after a lost job. It is not
@@ -47,7 +52,14 @@ const request = z.discriminatedUnion("op", [
     log: z.string().max(100000),
     pdf: z.string().max(20000000).optional(),
   }),
+  z.object({ op: z.literal("leave") }),
 ]);
+// The only request without a key.
+const pairing = z.object({
+  op: z.literal("pair"),
+  code: z.string().max(100),
+  name: z.string().max(250),
+});
 type Request = z.infer<typeof request>;
 type Pause = Extract<Request, { op: "pause" }>;
 /** Whether a pause means the job that its worker is running now. */
@@ -63,15 +75,35 @@ function reason(a: Pause, j: Job, since: number): Cause {
   if (!a.lease) return "undelivered";
   return interrupted(j, since) ? "outage" : "released";
 }
+/**
+ * Why a key was refused. The app forgets its pairing for good when it reads
+ * "revoked", so say that only about a key that somebody revoked on purpose.
+ */
+class KeyError extends Error {
+  constructor(
+    readonly statusCode: 401 | 410,
+    readonly code: "unknown" | "revoked",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+/** The worker that a key belongs to, and the jobs it may see. */
 function find(s: Workspace, auth?: string) {
-  requireThat(auth && auth.startsWith("Bearer "), 401);
-  const key = digest(auth.slice(7));
+  const key = auth?.startsWith("Bearer ") && digest(auth.slice(7));
+  if (!key) throw new KeyError(401, "unknown", "Key missing");
+  const device = s.devices?.find((d) => d.key === key);
+  if (device) return { w: device, jobs: jobsOf(s, device.user), device };
   for (const p of s.projects) {
     const w = p.workers.find((w) => w.key === key);
-    if (w) return { p, w };
+    if (w) return { w, jobs: p.jobs };
   }
-  requireThat(false, 401, "Worker revoked");
+  if (retired(s, key)) throw new KeyError(410, "revoked", "Worker revoked");
+  throw new KeyError(401, "unknown", "Worker not recognized");
 }
+// A limit lasts for days, so repeating the request would not help.
+const exhausted = (error: unknown) =>
+  error instanceof QuotaError && error.statusCode === 507;
 export function workerAPI(
   app: FastifyInstance,
   store: Store,
@@ -84,8 +116,9 @@ export function workerAPI(
   function note(worker: string, id = "", change: Partial<Session> = {}) {
     if (!seen.has(worker)) {
       // Forget workers that have been revoked.
+      const { projects, devices = [] } = store.read();
       const paired = new Set(
-        store.read().projects.flatMap((p) => p.workers.map((w) => w.id)),
+        [...projects.flatMap((p) => p.workers), ...devices].map((w) => w.id),
       );
       for (const id of seen.keys()) if (!paired.has(id)) seen.delete(id);
       seen.set(worker, new Map());
@@ -105,20 +138,83 @@ export function workerAPI(
 
   // Results on their way into storage, by lease.
   const saving = new Map<string, { hash: string; done: Promise<unknown> }>();
-  // Check the key before reading a body of up to 21 MB.
-  const onRequest = async (req: FastifyRequest) =>
-    void find(store.read(), req.headers.authorization);
-  app.post("/api/worker", { onRequest }, async (req, res) => {
+  const refresh = lookup(app, store, "a worker key");
+  async function admit(auth?: string) {
+    try {
+      find(store.read(), auth);
+    } catch (error) {
+      if (!auth || (error as KeyError).code !== "unknown") throw error;
+      await refresh();
+      find(store.read(), auth);
+    }
+  }
+  // Check the key before reading a body of up to 21 MB. Pairing needs none, but
+  // its body has to be small and say so.
+  const onRequest = async ({ headers }: FastifyRequest) => {
+    const small =
+      Number(headers["content-length"]) <= 2000 &&
+      !headers["transfer-encoding"];
+    if (headers.authorization === undefined && small) return;
+    await admit(headers.authorization);
+  };
+  // Failed pairings of this minute. They only change how the next failure is
+  // answered: a valid code always works, so nobody can lock others out.
+  let minute = 0,
+    failures = 0;
+  function refuse(): never {
+    const now = Math.floor(Date.now() / 60000);
+    if (now !== minute) [minute, failures] = [now, 0];
+    requireThat(++failures <= 30, 429, "Too many failed attempts. Try later.");
+    requireThat(false, 401, "Pairing code expired or used. Create a new one.");
+  }
+  async function pair(body: unknown) {
+    const { data: a } = pairing.safeParse(body);
+    requireThat(a, 401);
+    // Saves nothing for a wrong code. The write decides who was first.
+    if (!opens(store.read(), a.code)) refuse();
+    return (await store.write((s) => redeem(s, a.code, a.name))) ?? refuse();
+  }
+  // Without a key, a body that makes no sense is refused like a missing key.
+  const errorHandler = (
+    error: Error & { statusCode?: number },
+    { headers }: FastifyRequest,
+    res: FastifyReply,
+  ) => {
+    if (error instanceof KeyError)
+      return res
+        .status(error.statusCode)
+        .send({ error: error.message, code: error.code });
+    const unreadable = [400, 415].includes(error.statusCode ?? 500);
+    requireThat(headers.authorization !== undefined || !unreadable, 401);
+    throw error;
+  };
+  const turn = turns();
+  const options = {
+    // A PDF and a log at their limits, with what JSON has to escape.
+    bodyLimit: 21000000,
+    onRequest,
+    preParsing: (req: FastifyRequest, res: FastifyReply) =>
+      turn(req.headers.authorization ?? "", req, res),
+    errorHandler,
+  };
+  app.post("/api/worker", options, async (req, res) => {
+    if (req.headers.authorization === undefined) return pair(req.body);
     const a = request.parse(req.body);
     const who = (s: Workspace) => find(s, req.headers.authorization);
-    const { p, w } = who(store.read());
+    const { w, jobs, device } = who(store.read());
     const none = { job: null };
+    if (a.op === "leave") {
+      // Several computers may share the code of a project.
+      requireThat(device, 400, "Revoke this worker in its project");
+      await store.write((s) => remove(s, w.id));
+      return none;
+    }
     if (a.op === "pause") {
       await store.write((s) => {
-        const { p, w } = who(s);
+        const { w, jobs } = who(s);
         // An expired lease has ended already, whoever asks first.
-        expire(p.jobs, Date.now(), store.since());
-        for (const j of p.jobs)
+        expire(jobs, Date.now(), store.since());
+        for (const j of jobs)
           if (j.status === "running" && j.worker === w.id && names(a, j))
             release(j, reason(a, j, store.since()));
         // A poll of this session may still be on its way. Refuse it from now on.
@@ -140,15 +236,15 @@ export function workerAPI(
           engines: Object.keys(a.versions),
           ...(a.freeMiB < 1024 && { at: 0 }),
         });
-      if (!p.jobs.some((j) => j.status === "queued" || overdue(j))) {
+      if (!jobs.some((j) => j.status === "queued" || overdue(j))) {
         seeking();
         return none;
       }
       const job = await store.write((s) => {
-        const { p, w } = who(s);
+        const { w, jobs } = who(s);
         // Nobody is left to receive a job, or this session gave it up already.
         if (res.raw.destroyed || ended(w.id, a.session)) return;
-        return claim(p.jobs, w.id, a.versions, a.freeMiB, Date.now(), {
+        return claim(jobs, w.id, a.versions, a.freeMiB, Date.now(), {
           since: store.since(),
           session: a.session,
         });
@@ -157,13 +253,13 @@ export function workerAPI(
       return job ? deliver(job, who, res.raw) : none;
     }
     const finished = { job: null, finished: true };
-    const j = p.jobs.find((j) => j.id === a.id);
+    const j = jobs.find((j) => j.id === a.id);
     if (a.op === "beat") {
       if (delivered(j, w.id, a.lease)) return finished;
       authorize(j, w.id, a.lease);
       const settled = await store.write((s) => {
-        const { p, w } = who(s);
-        const j = p.jobs.find((j) => j.id === a.id);
+        const { w, jobs } = who(s);
+        const j = jobs.find((j) => j.id === a.id);
         // A finish may have been accepted while this beat waited its turn.
         if (delivered(j, w.id, a.lease)) return true;
         authorize(j, w.id, a.lease);
@@ -185,7 +281,7 @@ export function workerAPI(
         "Another result for this build is being saved",
       );
     else {
-      const done = save(a, who).finally(() => saving.delete(a.lease));
+      const done = save(a, who, j.user).finally(() => saving.delete(a.lease));
       saving.set(a.lease, (current = { hash, done }));
     }
     await current.done;
@@ -193,8 +289,13 @@ export function workerAPI(
     return none;
   });
   type Who = (s: Workspace) => ReturnType<typeof find>;
-  async function save(a: Extract<Request, { op: "finish" }>, who: Who) {
-    let artifact: string | undefined;
+  async function save(
+    a: Extract<Request, { op: "finish" }>,
+    who: Who,
+    person?: string,
+  ) {
+    let artifact: string | undefined,
+      log = sanitize(a.log);
     if (a.pdf) {
       const bytes = Buffer.from(a.pdf, "base64");
       requireThat(
@@ -202,21 +303,26 @@ export function workerAPI(
         400,
         "Invalid PDF",
       );
-      artifact = await objects.put(bytes);
+      try {
+        artifact = await objects.put(bytes, person);
+      } catch (error) {
+        if (!exhausted(error)) throw error;
+        log += `\n\nThe PDF was not stored. ${(error as Error).message}`;
+      }
     }
     await store.write((s) => {
-      const { p, w } = who(s);
-      const j = p.jobs.find((j) => j.id === a.id);
+      const { w, jobs } = who(s);
+      const j = jobs.find((j) => j.id === a.id);
       authorize(j, w.id, a.lease);
-      complete(j, sanitize(a.log), artifact);
+      complete(j, log, artifact);
       j.accepted = a.lease;
     });
   }
   /** Load the files of a job that was just claimed. */
   async function deliver(job: Job, who: Who, response: ServerResponse) {
     const current = (s: Workspace) => {
-      const { p, w } = who(s);
-      const live = p.jobs.find((j) => j.id === job.id);
+      const { w, jobs } = who(s);
+      const live = jobs.find((j) => j.id === job.id);
       authorize(live, w.id, job.lease!);
       return live;
     };
@@ -246,7 +352,7 @@ export function workerAPI(
         const next = await Promise.all(
           job.inputs.slice(i, i + batch).map(async (f) => {
             const bytes = f.object
-              ? await objects.get(f.object)
+              ? await objects.get(f.object, job.user)
               : Buffer.from(f.text ?? "");
             budget.add(f.path, bytes.length);
             return { path: f.path, data: bytes.toString("base64") };
@@ -257,7 +363,8 @@ export function workerAPI(
         await store.write((s) => {
           const live = current(s);
           // Too large stays too large. Storage may recover.
-          if (error instanceof InputLimitError) complete(live, error.message);
+          if (error instanceof InputLimitError || exhausted(error))
+            complete(live, (error as Error).message);
           else release(live, "input");
         });
         return { job: null };
@@ -276,9 +383,16 @@ export function workerAPI(
       },
     };
   }
-  /** The lease decides whether a worker is building, also after a restart. */
-  return ({ jobs }: RecordProject, id: string) => {
+  /**
+   * The lease decides whether a worker is building, also after a restart. A
+   * device may be building for another project than the one asked about.
+   */
+  const status = (project: RecordProject | undefined, id: string) => {
     const now = Date.now();
+    const { projects, devices } = store.read();
+    const jobs = devices?.some((d) => d.id === id)
+      ? projects.flatMap((p) => p.jobs)
+      : (project?.jobs ?? []);
     const sessions = [...(seen.get(id)?.values() ?? [])];
     const live = sessions.filter((s) => !s.ended && s.at >= now - 20000);
     const engines = [...new Set(live.flatMap((s) => s.engines))];
@@ -296,4 +410,6 @@ export function workerAPI(
       return { status: "Unknown" as const };
     return { status: "Offline" as const };
   };
+  deviceAPI(app, store, status);
+  return status;
 }

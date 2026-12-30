@@ -24,7 +24,10 @@ function reject(socket: WebSocket, error: unknown) {
   if (error instanceof FileReplaced) socket.close(4004, "File replaced");
   else socket.close(4003, "Access denied or update rejected");
 }
-function check(s: Workspace, c: Connection) {
+function check(
+  s: Workspace,
+  c: Pick<Connection, "project" | "file" | "cookie">,
+) {
   const me = principal(s, c.cookie);
   const { p, role } = access(s, me.id, c.project);
   const f = p.files.find((f) => f.id === c.file);
@@ -179,7 +182,9 @@ export function setupSockets(
   const room = hub(store, (err) =>
       app.log.error({ err }, "Unable to save an edit"),
     ),
-    ws = new WebSocketServer({ noServer: true, maxPayload: 2100000 });
+    ws = new WebSocketServer({ noServer: true, maxPayload: 2100000 }),
+    // For those who only get to know why they may not join.
+    door = new WebSocketServer({ noServer: true, maxPayload: 1000 });
   app.server.on("upgrade", (req, socket, head) => {
     let url: URL;
     try {
@@ -189,17 +194,27 @@ export function setupSockets(
     }
     if (req.headers.origin !== origin || url.pathname !== "/api/live")
       return socket.destroy();
-    ws.handleUpgrade(req, socket, head, (client) => {
+    const project = url.searchParams.get("project") || "",
+      file = url.searchParams.get("file") || "";
+    let cookie = "",
+      refusal: unknown;
+    try {
+      cookie = app.parseCookie(req.headers.cookie || "").krab || "";
+      check(store.read(), { project, file, cookie });
+    } catch (error) {
+      refusal = error;
+    }
+    // A browser learns the reason from the code of a closed connection only.
+    const server = refusal ? door : ws;
+    server.handleUpgrade(req, socket, head, (client) => {
       client.on("error", () => client.terminate());
       try {
-        room.join(
-          client,
-          url.searchParams.get("project") || "",
-          url.searchParams.get("file") || "",
-          app.parseCookie(req.headers.cookie || "").krab || "",
-        );
+        if (refusal) throw refusal;
+        room.join(client, project, file, cookie);
       } catch (error) {
         reject(client, error);
+        // Do not wait long for someone who does not close it.
+        setTimeout(() => client.terminate(), 3000).unref();
       }
     });
   });
@@ -208,10 +223,13 @@ export function setupSockets(
     for (const client of ws.clients) client.ping();
   }, 20000);
   timer.unref();
-  app.addHook("onClose", async () => {
+  // Before the server closes, because it waits for these connections.
+  app.addHook("preClose", async () => {
     clearInterval(timer);
     room.close();
+    for (const client of door.clients) client.terminate();
     ws.close();
+    door.close();
   });
   return room;
 }

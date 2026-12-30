@@ -173,7 +173,7 @@ describe.each(["sqlite", "postgres"] as const)("on %s", (kind) => {
         "undelivered",
         "revoked",
       ]);
-      expect((await send(revoked.finish, "two")).code).toBe(401);
+      expect((await send(revoked.finish, "two")).code).toBe(410);
       const last = await claim("one", { session: session(9) });
       expect((await send(last.finish)).code).toBe(200);
       expect(job()).toMatchObject({ status: "ready", attempts: 1 });
@@ -679,7 +679,7 @@ describe.each(["sqlite", "postgres"] as const)("on %s", (kind) => {
         { op: "pause" },
         poll(),
       ])
-        expect((await send(request)).code).toBe(401);
+        expect((await send(request)).code).toBe(410);
       expect(job()).toEqual(before);
       expect((await view()).workers.map((w) => w.name)).toEqual(["two"]);
       const next = await claim("two");

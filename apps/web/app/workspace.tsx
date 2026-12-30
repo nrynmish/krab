@@ -28,6 +28,7 @@ import {
   BookOpen,
   Monitor,
   Link2,
+  LogOut,
 } from "lucide-react";
 import {
   engines,
@@ -44,6 +45,7 @@ import {
   api,
   useUI,
   notify,
+  exportProject,
   Logo,
   Form,
   Modal,
@@ -53,6 +55,7 @@ import {
   Loading,
   tip,
 } from "./ui";
+import { Computer, Connect, disconnect, Dot } from "./computers";
 import { Editor, type Source, type Status } from "./editor";
 import type { Recovery } from "./recovery";
 import Assistant from "./assistant";
@@ -143,10 +146,6 @@ function problem({ status, log }: Build) {
     (log.length < 200 ? log : undefined)
   );
 }
-// Status is always written beside the dot, so the color is only a hint.
-function Dot({ status }: { status: string }) {
-  return <i className="dot" data-status={status.toLowerCase()} />;
-}
 function BuildRow({
   build: b,
   expanded,
@@ -221,7 +220,8 @@ export default function Workspace({
   id: string;
   client: Client;
   recovery: Recovery;
-  back: () => void;
+  /** `left`: they are no longer in this project. */
+  back: (left?: boolean) => void;
 }) {
   const [p, set] = useState<Project>(),
     [failed, error] = useState(""),
@@ -248,6 +248,7 @@ export default function Workspace({
     [restoreRevision, confirmRevision] = useState(0),
     [mobile, screen] = useState("source"),
     [collapsed, fold] = useState<string[]>([]);
+  const exporting = useUI((s) => s.exporting.includes(id));
   const editor = useRef<Source | null>(null),
     upload = useRef<HTMLInputElement>(null),
     selected = useRef(""),
@@ -502,7 +503,7 @@ export default function Workspace({
     return (
       <div className="loading">
         <p>{failed}</p>
-        <button className="primary" onClick={back}>
+        <button className="primary" onClick={() => back()}>
           Back to projects
         </button>
       </div>
@@ -531,7 +532,11 @@ export default function Workspace({
   return (
     <main className="workspace">
       <header>
-        <button className="home" {...tip("All projects")} onClick={back}>
+        <button
+          className="home"
+          {...tip("All projects")}
+          onClick={() => back()}
+        >
           <Logo compact />
           <ArrowLeft />
         </button>
@@ -755,10 +760,13 @@ export default function Workspace({
                 <BookOpen />
                 Citations
               </button>
-              <a href={"/api/export/" + id}>
+              <button
+                aria-disabled={exporting}
+                onClick={() => void exportProject(id)}
+              >
                 <Download />
-                Export project
-              </a>
+                {exporting ? "Exporting…" : "Export project"}
+              </button>
             </aside>
             <Split side="left" />
           </>
@@ -936,6 +944,18 @@ export default function Workspace({
                 )}
               </div>
             ))}
+            {!owner && (
+              <>
+                <hr />
+                <button
+                  className="outline"
+                  onClick={() => recovery.canLeave() && show("leave")}
+                >
+                  <LogOut />
+                  Leave project
+                </button>
+              </>
+            )}
             {owner && (
               <>
                 <hr />
@@ -977,6 +997,24 @@ export default function Workspace({
               </>
             )}
           </Modal>
+        )}
+        {panel === "leave" && (
+          <Form
+            title="Leave this project?"
+            text={
+              "You lose access to " +
+              p.name +
+              " and need a new invitation to return. Your computers stop building it. Builds you asked for stay in the project."
+            }
+            label="Leave"
+            close={close}
+            save={async () => {
+              // Text may have been typed or refused since the dialog opened.
+              if (!recovery.canLeave()) return;
+              await api(url, { op: "leave" } satisfies Action);
+              back(true);
+            }}
+          />
         )}
         {panel === "versions" && (
           <Modal title="Version history" close={close}>
@@ -1116,11 +1154,6 @@ export default function Workspace({
                 Back to build history
               </button>
             )}
-            <p>
-              Only pair a computer you trust. It will receive project sources
-              for queued builds. Paste this private pairing code into the
-              desktop app.
-            </p>
             {queued > 0 && (
               <p role="note">
                 {queued === 1 ? "1 build is" : queued + " builds are"} already
@@ -1129,40 +1162,71 @@ export default function Workspace({
                 {queued === 1 ? "it" : "them"}.
               </p>
             )}
-            <button
-              className="primary"
-              onClick={() =>
-                run({ op: "pair", name: client.me.name + "’s worker" })
-              }
-            >
-              Pair computer
-            </button>
+            {write && (
+              <>
+                <Connect
+                  connected={
+                    p.workers.filter((w) => w.member === client.me.id).length
+                  }
+                />
+                <p>
+                  You can also pair a computer with this project alone. That
+                  code does not expire. It works until an owner revokes it.
+                </p>
+                <button
+                  className="outline"
+                  onClick={() =>
+                    run({ op: "pair", name: client.me.name + "’s worker" })
+                  }
+                >
+                  Pair computer
+                </button>
+              </>
+            )}
             {key && <CopyValue value={location.origin + "#" + key} />}
             {!p.workers.length && <p>No computers paired by you yet.</p>}
-            {p.workers.map((w) => (
-              <div className="row between" key={w.id}>
-                <div>
-                  {w.name} · {w.id.slice(0, 5)}
-                  <br />
-                  <small className="row">
-                    <Dot status={w.status ?? "Offline"} />
-                    {w.status === "Busy" ? "Building" : w.status}{" "}
-                    {w.engines?.join(", ")}
-                  </small>
-                </div>
-                {owner && (
-                  <button
-                    onClick={() => {
-                      // The code on display belongs to the newest worker.
-                      if (w === p.workers.at(-1)) link("");
-                      run({ op: "unpair", id: w.id });
-                    }}
-                  >
-                    Revoke
-                  </button>
-                )}
-              </div>
-            ))}
+            {p.workers.map((w) => {
+              const mine = w.member === client.me.id;
+              return (
+                <Computer
+                  key={w.id}
+                  worker={w}
+                  note={
+                    mine
+                      ? "Builds for all projects you own or edit"
+                      : w.member
+                        ? `Belongs to ${p.members.find((m) => m.id === w.member)?.name}. It builds here while they are an editor.`
+                        : "Paired with this project"
+                  }
+                >
+                  {mine ? (
+                    <button
+                      onClick={() =>
+                        disconnect(w.id)
+                          .then(() => refresh())
+                          .catch(notify)
+                      }
+                    >
+                      Remove
+                    </button>
+                  ) : (
+                    owner &&
+                    !w.member && (
+                      <button
+                        onClick={() => {
+                          // The code on display belongs to the newest one.
+                          if (w === p.workers.findLast((w) => !w.member))
+                            link("");
+                          run({ op: "unpair", id: w.id });
+                        }}
+                      >
+                        Revoke
+                      </button>
+                    )
+                  )}
+                </Computer>
+              );
+            })}
           </Modal>
         )}
       </Exit>

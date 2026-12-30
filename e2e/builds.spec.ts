@@ -72,7 +72,7 @@ test("only Compile creates a build", async ({ page }) => {
   await expect(dialog(page)).toContainText("No computers paired");
   // The revoked code is no longer offered for copying.
   await expect(dialog(page).locator("input[readonly]")).toHaveCount(0);
-  expect((await worker.send({ op: "pause" })).status()).toBe(401);
+  expect((await worker.send({ op: "pause" })).status()).toBe(410);
   // A replacement works without leaving the dialog.
   expect(await (await pair(page)).poll()).toEqual({ job: null });
   await page.keyboard.press("Escape");

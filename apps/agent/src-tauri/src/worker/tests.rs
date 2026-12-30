@@ -45,6 +45,8 @@ type Roads = dyn Fn(usize) -> Road + Send + Sync;
 struct Coordinator {
     pair: String,
     seen: Arc<Mutex<Vec<Value>>>,
+    /// The Authorization headers of these requests.
+    keys: Arc<Mutex<Vec<String>>>,
     /// Requests whose body never arrived in full.
     broken: Arc<Mutex<usize>>,
     handler: Arc<Handler>,
@@ -72,6 +74,7 @@ impl Coordinator {
         let mut server = Self {
             pair: String::new(),
             seen: Default::default(),
+            keys: Default::default(),
             broken: Default::default(),
             handler: Arc::new(handler),
             roads: Arc::new(roads),
@@ -90,6 +93,7 @@ impl Coordinator {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let (seen, broken) = (self.seen.clone(), self.broken.clone());
+        let keys = self.keys.clone();
         let (handler, roads) = (self.handler.clone(), self.roads.clone());
         let accept = move || {
             for stream in listener.incoming().flatten() {
@@ -97,10 +101,12 @@ impl Coordinator {
                     return;
                 }
                 let (seen, broken) = (seen.clone(), broken.clone());
+                let keys = keys.clone();
                 let (handler, roads) = (handler.clone(), roads.clone());
                 thread::spawn(move || match read(&stream, &*roads) {
-                    Some(request) => {
+                    Some((request, key)) => {
                         lock(&seen).push(request.clone());
+                        lock(&keys).push(key);
                         write(stream, handler(&request));
                     }
                     None => *lock(&broken) += 1,
@@ -155,9 +161,9 @@ impl Drop for Coordinator {
     }
 }
 
-fn read(stream: &TcpStream, roads: &Roads) -> Option<Value> {
+fn read(stream: &TcpStream, roads: &Roads) -> Option<(Value, String)> {
     let mut reader = BufReader::new(stream);
-    let mut length = 0;
+    let (mut length, mut key) = (0, String::new());
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).ok()? == 0 {
@@ -168,6 +174,9 @@ fn read(stream: &TcpStream, roads: &Roads) -> Option<Value> {
         }
         if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
             length = value.trim().parse().unwrap();
+        }
+        if line.to_lowercase().starts_with("authorization:") {
+            key = line["authorization:".len()..].trim().into();
         }
     }
     let road = roads(length);
@@ -193,7 +202,7 @@ fn read(stream: &TcpStream, roads: &Roads) -> Option<Value> {
             }
         }
     }
-    serde_json::from_slice(&body).ok()
+    Some((serde_json::from_slice(&body).ok()?, key))
 }
 
 fn write(mut stream: TcpStream, act: Act) {
@@ -225,6 +234,11 @@ fn job(data: &str) -> Reply {
     )
 }
 
+/// What only a coordinator says, and only about a key that was taken back.
+fn gone() -> Reply {
+    (410, json!({"error":"Worker revoked","code":"revoked"}))
+}
+
 fn idle() -> Reply {
     (200, json!({"job":null}))
 }
@@ -241,9 +255,13 @@ fn accepting(request: &Value) -> Reply {
 /// Offers a job, then answers one operation with an error. Heartbeats count
 /// only once the build is running.
 fn failing(op: &'static str, status: u16, dir: PathBuf) -> impl Fn(&Value) -> Reply {
+    refusing(op, (status, json!({})), dir)
+}
+
+fn refusing(op: &'static str, reply: Reply, dir: PathBuf) -> impl Fn(&Value) -> Reply {
     move |request| {
         if request["op"] == op && (op != "beat" || running(&dir)) {
-            (status, json!({}))
+            reply.clone()
         } else {
             accepting(request)
         }
@@ -275,6 +293,7 @@ impl Setup {
             beat: ms(2000),
             retry: (ms(5), ms(20)),
             poll: (ms(100), ms(400)),
+            patience: (ms(1000), 3),
             connect: ms(1000),
             stall: ms(2000),
             reply: ms(5000),
@@ -512,7 +531,7 @@ fn overheating_releases_the_job_and_waits_for_the_computer_to_cool() {
 }
 
 #[test]
-fn a_401_reports_revocation_while_polling_building_releasing_or_finishing() {
+fn a_revocation_is_reported_while_polling_building_releasing_or_finishing() {
     for (op, build, ops) in [
         ("poll", "exit 1", vec!["poll"]),
         ("beat", "exec sleep 30", vec!["poll"]),
@@ -520,7 +539,7 @@ fn a_401_reports_revocation_while_polling_building_releasing_or_finishing() {
         ("finish", r#"echo '{"log":"ok"}'"#, vec!["poll", "finish"]),
     ] {
         let setup = Setup::new(build);
-        let server = Coordinator::new(failing(op, 401, setup.dir.clone()));
+        let server = Coordinator::new(refusing(op, gone(), setup.dir.clone()));
         let session = setup.worker.enable(&server.pair).unwrap();
         let revoked = Step::Ended(Outcome::PairingRevoked);
         assert_eq!(setup.tick(session), revoked, "{op}");
@@ -560,7 +579,10 @@ fn a_lost_lease_and_an_unreachable_coordinator_are_told_apart() {
 }
 
 /// A coordinator that holds the heartbeat of a running build until told to answer.
-fn held(status: u16, dir: PathBuf) -> (Coordinator, mpsc::Receiver<()>, mpsc::Sender<()>) {
+fn held(
+    (status, body): Reply,
+    dir: PathBuf,
+) -> (Coordinator, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (arrived, beat) = mpsc::channel();
     let (answer, wait) = mpsc::channel::<()>();
     let (arrived, wait) = (Mutex::new(arrived), Mutex::new(wait));
@@ -570,16 +592,18 @@ fn held(status: u16, dir: PathBuf) -> (Coordinator, mpsc::Receiver<()>, mpsc::Se
         }
         let _ = lock(&arrived).send(());
         let _ = lock(&wait).recv();
-        (status, json!({"job":null}))
+        (status, body.clone())
     });
     (server, beat, answer)
 }
 
 #[test]
 fn a_late_heartbeat_reply_cannot_affect_a_newer_session() {
-    for status in [401, 403, 409, 503, 200] {
+    let plain = [401, 403, 409, 410, 503, 200].map(|status| (status, json!({"job":null})));
+    for reply in plain.into_iter().chain([gone()]) {
+        let status = reply.0;
         let setup = Setup::running();
-        let (old, beat, answer) = held(status, setup.dir.clone());
+        let (old, beat, answer) = held(reply, setup.dir.clone());
         let new = Coordinator::new(|_| idle());
         let first = setup.worker.enable(&old.pair).unwrap();
         let build = setup.background(first);
@@ -631,7 +655,7 @@ fn a_new_session_waits_while_the_previous_build_is_released() {
 #[test]
 fn a_revoked_pairing_can_be_replaced() {
     let setup = Setup::new(r#"echo '{"log":"ok","pdf":"JVBERi0="}'"#);
-    let old = Coordinator::new(failing("poll", 401, setup.dir.clone()));
+    let old = Coordinator::new(refusing("poll", gone(), setup.dir.clone()));
     let new = Coordinator::new(accepting);
     let first = setup.worker.enable(&old.pair).unwrap();
     assert_eq!(setup.tick(first), Step::Ended(Outcome::PairingRevoked));
@@ -741,3 +765,4 @@ fn a_panic_clears_the_busy_flag() {
 }
 
 mod faults;
+mod pairing;

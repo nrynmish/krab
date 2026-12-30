@@ -1,5 +1,8 @@
 mod coordinator;
 mod lease;
+mod pairing;
+
+pub use pairing::Agent;
 
 use crate::{
     input_limits,
@@ -35,6 +38,9 @@ pub struct Timing {
     retry: (Duration, Duration),
     /// The same for asking for work.
     poll: (Duration, Duration),
+    /// How long to ask a coordinator that does not know this computer, and how
+    /// often at least. Long enough for one version to replace another.
+    patience: (Duration, u32),
     connect: Duration,
     /// Longest pause in a transfer.
     stall: Duration,
@@ -59,6 +65,7 @@ impl Default for Timing {
             beat: seconds(8),
             retry: (Duration::from_millis(500), seconds(3)),
             poll: (seconds(5), seconds(60)),
+            patience: (seconds(300), 5),
             connect: seconds(5),
             stall: seconds(15),
             reply: seconds(45),
@@ -83,7 +90,12 @@ pub enum Outcome {
     Stopped,
     /// The build was cancelled, expired or given to another worker.
     LeaseLost,
+    /// Somebody took the credential back. The only reason to forget it.
     PairingRevoked,
+    /// The coordinator kept saying that it does not know the credential.
+    Unrecognized,
+    /// The server kept answering unlike a coordinator of this version.
+    Incompatible,
     /// The coordinator does not let this worker in.
     AccessDenied,
     /// A request did not get through or was not understood. A build in progress
@@ -123,6 +135,8 @@ impl Step {
                     "revoked",
                     "Pairing revoked. Enter a new pairing code.".into(),
                 ),
+                Outcome::Unrecognized => ("unrecognized", format!("{UNRECOGNIZED} {KEPT}")),
+                Outcome::Incompatible => ("incompatible", format!("{INCOMPATIBLE} {KEPT}")),
                 Outcome::AccessDenied => (
                     "denied",
                     "Access denied by the coordinator. Resume to try again.".into(),
@@ -137,6 +151,11 @@ impl Step {
         json!({"state":state,"message":message})
     }
 }
+
+const UNRECOGNIZED: &str = "The server does not recognize this computer.";
+const INCOMPATIBLE: &str = "The server does not answer like KRAB, or is too old for this app.";
+const KEPT: &str =
+    "The pairing is kept. Resume later. If this stays, disconnect and connect again.";
 
 fn problem(reason: &str) -> String {
     format!("Problem on this computer: {reason}")
@@ -174,6 +193,9 @@ struct Outage {
     retry: Moment,
     delay: Duration,
     reason: String,
+    /// The first of these that was a refusal and how many there were. Failures
+    /// of the network in between say nothing about the pairing.
+    refused: Option<(Moment, u32)>,
 }
 
 impl Session {
@@ -243,8 +265,26 @@ impl Session {
     }
 
     fn poll_failed(&self, fault: &Fault) -> Step {
+        let refusal = match fault {
+            Fault::Unknown => Some(Outcome::Unrecognized),
+            fault if fault.foreign() => Some(Outcome::Incompatible),
+            _ => None,
+        };
         let mut outage = lock(&self.outage);
         let failures = outage.as_ref().map_or(0, |o| o.failures).saturating_add(1);
+        let mut refused = outage.as_ref().and_then(|o| o.refused);
+        if let Some(outcome) = refusal {
+            let (since, count) = refused.unwrap_or((Moment::now(), 0));
+            let (limit, least) = self.timing.patience;
+            if since.elapsed() >= limit && count + 1 >= least {
+                self.log(&format!(
+                    "poll attempt {failures} failed: {fault}; giving up, the pairing is kept"
+                ));
+                self.end(outcome.clone());
+                return Step::Ended(self.ended().unwrap_or(outcome));
+            }
+            refused = Some((since, count + 1));
+        }
         let delay = backoff(self.timing.poll, failures, random());
         self.log(&format!(
             "poll attempt {failures} failed: {fault}; next in {:.1} s",
@@ -256,6 +296,7 @@ impl Session {
                 retry: Moment::now(),
                 delay,
                 reason: fault.reason(),
+                refused,
             })
             .step()
     }
@@ -486,7 +527,10 @@ impl Worker {
                 Step::Ended(Outcome::LeaseLost)
             }
             Err(fault) => {
-                let handled = !matches!(fault, Fault::Unreachable | Fault::Rejected(_));
+                let handled = !matches!(
+                    fault,
+                    Fault::Unreachable | Fault::Rejected(_) | Fault::Unknown
+                );
                 session.unsettled.store(handled, Ordering::SeqCst);
                 session.poll_failed(&fault)
             }

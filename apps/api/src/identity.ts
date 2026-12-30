@@ -6,15 +6,16 @@ import type {
 } from "fastify";
 import { requireThat } from "../../../packages/core/src/model";
 import {
-  accept,
   entry,
   createProject,
+  reserve,
   token,
   type Workspace,
 } from "./documents";
 import { digest } from "./queue";
 import { classify, type Category } from "./signin";
 import type { Store } from "./storage";
+import type { Upkeep } from "./upkeep";
 export type Config = {
   origin: string;
   demo?: boolean;
@@ -23,7 +24,10 @@ export type Config = {
   providers?: string[];
   models?: string[];
   logger?: FastifyServerOptions["logger"];
+  /** Usage of R2. Absent when files are on the local disk. */
+  upkeep?: Upkeep;
 };
+const invitation = /^[\w-]{43}$/;
 export function principal(s: Workspace, cookie?: string) {
   const session = s.sessions.find(
     (t) => t.key === digest(cookie || "") && t.expires > Date.now(),
@@ -32,6 +36,44 @@ export function principal(s: Workspace, cookie?: string) {
   requireThat(me, 401, "Sign in required");
   return { id: me.id, name: me.name };
 }
+// How long an answer from the database is good enough for keys that are unknown.
+const LOOK_MS = 5000;
+/**
+ * Memory is behind while another coordinator is saving, as during a deployment,
+ * and may not know a key that was created there. All unknown keys share one look
+ * at the database, so strangers cannot keep it busy.
+ */
+export function lookup(app: FastifyInstance, store: Store, what: string) {
+  let looked = 0,
+    look: Promise<void> | undefined;
+  return () => {
+    const age = Date.now() - looked;
+    // The clock may have been set back.
+    if (!look || age >= LOOK_MS || age < 0) {
+      looked = Date.now();
+      look = store.verify().catch((err) => {
+        app.log.warn({ err }, "Unable to look up " + what);
+        // Not knowing is not a refusal.
+        throw Object.assign(Error("Service unavailable"), { statusCode: 503 });
+      });
+    }
+    return look;
+  };
+}
+/** Refuse who is not signed in, before reading what they send. */
+export function caller(app: FastifyInstance, store: Store) {
+  const refresh = lookup(app, store, "a session");
+  return async ({ cookies }: Pick<FastifyRequest, "cookies">) => {
+    try {
+      principal(store.read(), cookies.krab);
+    } catch (error) {
+      if (!cookies.krab) throw error;
+      await refresh();
+      principal(store.read(), cookies.krab);
+    }
+  };
+}
+/** An invitation lets someone create an account. Joining is up to them. */
 export function login(
   s: Workspace,
   subject: string,
@@ -44,14 +86,14 @@ export function login(
   if (!person) {
     requireThat(allowed || invite, 403, "An invitation is required");
     person = { id: randomUUID(), name: name.slice(0, 80), subject };
+    if (!allowed) reserve(s, person.id, invite!);
     s.people.push(person);
   }
-  const id = person.id,
-    project = invite ? accept(s, id, invite) : undefined;
+  const { id } = person;
   const key = token();
   s.sessions = s.sessions.filter((t) => t.expires > Date.now());
   s.sessions.push({ id, key: digest(key), expires: Date.now() + 7 * 86400000 });
-  return { key, project, id, fresh };
+  return { key, id, fresh };
 }
 /** Say why someone could not sign in, without saying who. */
 function report(
@@ -240,14 +282,15 @@ export function identity(app: FastifyInstance, store: Store, config: Config) {
     } | null;
     if (!session?.subject) report(req, "callback", undefined, "no_session");
     requireThat(session?.subject, 401, "Authentication failed");
-    const { key, project } = await store
+    const { invite } = req.cookies;
+    const { key } = await store
       .write((s) =>
         login(
           s,
           session.subject!,
           session.user?.name || "Researcher",
           config.founders?.includes(session.subject!) ?? false,
-          req.cookies.invite,
+          invite,
         ),
       )
       .catch((error) => {
@@ -260,11 +303,14 @@ export function identity(app: FastifyInstance, store: Store, config: Config) {
       });
     res.clearCookie("invite", { path: "/" });
     res.setCookie("krab", key, options);
-    return res.redirect(project ? "/?project=" + project : "/");
+    // The page asks whether to join. No server sees or logs a fragment.
+    return res.redirect(
+      invite && invitation.test(invite) ? "/#invite=" + invite : "/",
+    );
   });
   app.post("/api/begin", async (req, res) => {
     const invite = (req.body as { invite?: string })?.invite;
-    if (invite && /^[\w-]{43}$/.test(invite))
+    if (invite && invitation.test(invite))
       res.setCookie("invite", invite, { ...options, maxAge: 600 });
     else res.clearCookie("invite", { path: "/" });
     return { ok: true };

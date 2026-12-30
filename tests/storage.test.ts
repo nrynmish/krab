@@ -1,10 +1,10 @@
 import { it, expect } from "vitest";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { backup, restore } from "../apps/api/src/backup";
 import { store, sqlite, postgresStore, local } from "../apps/api/src/storage";
 import { login } from "../apps/api/src/identity";
-import { createProject, change } from "../apps/api/src/documents";
+import { accept, createProject, change } from "../apps/api/src/documents";
 
 it("round-trips historical assets, rejects corruption, excludes credentials and protects an existing workspace", async () => {
   const root = mkdtempSync(tmpdir() + "/krab-"),
@@ -31,14 +31,26 @@ it("round-trips historical assets, rejects corruption, excludes credentials and 
       change(s, me.id, p.id, { op: "remove", id: p.files.at(-1)!.id });
       change(s, me.id, p.id, { op: "pair", name: "desktop" });
       change(s, me.id, p.id, { op: "invite", role: "Viewer" });
+      const key = change(s, me.id, p.id, { op: "invite", role: "Viewer" });
+      accept(s, login(s, "peer", "peer", true).id, String(key));
+      change(s, me.id, p.id, { op: "unpair", id: p.workers[0].id });
+      change(s, me.id, p.id, { op: "pair", name: "laptop" });
     });
+    expect(src.read()).toMatchObject({ revoked: [{}], id: expect.any(String) });
+    expect(src.read().projects[0].joined).toHaveLength(1);
     await backup(src, a, folder);
+    // Neither what lets somebody in, nor the ID that a bucket is bound to.
+    const saved = JSON.parse(readFileSync(folder + "/workspace.json", "utf8"));
+    const text = JSON.stringify(saved);
+    for (const name of ['"revoked"', '"joined"', src.read().id!])
+      expect(text).not.toContain(name);
     writeFileSync(folder + "/" + object, "invalid");
     await expect(restore(dest, b, folder)).rejects.toThrow("Corrupt");
     writeFileSync(folder + "/" + object, bytes);
     await restore(dest, b, folder);
     expect(await b.get(object)).toEqual(bytes);
     expect(dest.read().sessions).toHaveLength(0);
+    expect(dest.read().id).not.toBe(src.read().id);
     expect(dest.read().projects[0]).toMatchObject({
       name: "Backup",
       workers: [],
@@ -81,3 +93,22 @@ it.runIf(process.env.KRAB_TEST_DATABASE_URL)(
     }
   },
 );
+it("gives a workspace an ID with the first save, and a lost one another", async () => {
+  const db = sqlite(),
+    a = await store(db);
+  expect(a.read().id).toBeUndefined();
+  // Loading must not write, or it would stop the coordinator before this one.
+  expect(await db.generation()).toBe(0);
+  await a.write((s) => login(s, "a", "author", true));
+  const { id } = a.read();
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  await a.write((s) => login(s, "b", "peer", true));
+  expect(a.read().id).toBe(id);
+  const restarted = await store(db);
+  expect(restarted.read().id).toBe(id);
+  const empty = await store(sqlite());
+  await empty.write((s) => login(s, "a", "author", true));
+  expect(empty.read().id).not.toBe(id);
+  await empty.close();
+  await db.close();
+});

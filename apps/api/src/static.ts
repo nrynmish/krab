@@ -1,6 +1,7 @@
 import { existsSync, createReadStream, statSync } from "node:fs";
 import { resolve, extname, sep } from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { notFound } from "./bodies";
 export function serve(app: FastifyInstance, root = resolve("apps/web/out")) {
   const mime: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
@@ -13,7 +14,10 @@ export function serve(app: FastifyInstance, root = resolve("apps/web/out")) {
     ".ico": "image/x-icon",
     ".txt": "text/plain",
   };
-  app.get("/*", { logLevel: "warn" }, async (req, res) => {
+  // Like every other method, and like what is hidden from most people.
+  const onRequest = async (req: FastifyRequest) =>
+    notFound((req.params as { "*": string })["*"].startsWith("api/"));
+  app.get("/*", { logLevel: "warn", onRequest }, async (req, res) => {
     const path = resolve(
       root,
       (req.params as { "*": string })["*"] || "index.html",

@@ -23,11 +23,19 @@ import {
   ArrowUpRight,
   BookOpen,
   Menu as MenuIcon,
+  Monitor,
+  Gauge,
 } from "lucide-react";
-import type { Client, Card, Action } from "../../../packages/core/src/model";
+import type {
+  Client,
+  Card,
+  Action,
+  Offer,
+} from "../../../packages/core/src/model";
 import {
   api,
   notify,
+  exportProject,
   Logo,
   Theme,
   Avatars,
@@ -42,9 +50,14 @@ import {
   Tooltips,
   tip,
 } from "./ui";
+import { Computers } from "./computers";
 const Workspace = dynamic(() => import("./workspace"), {
   ssr: false,
   loading: () => <Loading label="Opening project…" />,
+});
+const Admin = dynamic(() => import("./admin"), {
+  ssr: false,
+  loading: () => <Loading label="Loading usage…" />,
 });
 type Session = Client & { demo: boolean };
 function SignIn({ session, invite }: { session: Session; invite: string }) {
@@ -77,7 +90,11 @@ function SignIn({ session, invite }: { session: Session; invite: string }) {
       <section>
         <Logo />
         <h1>{invite ? "Join a project" : "Welcome to KRAB"}</h1>
-        <p>Sign in to your private research workspace.</p>
+        <p>
+          {invite
+            ? "Sign in to see the invitation. You can still decline it then."
+            : "Sign in to your private research workspace."}
+        </p>
         {session.providers.map((p) => (
           <button
             className="primary"
@@ -102,6 +119,56 @@ function SignIn({ session, invite }: { session: Session; invite: string }) {
     </div>
   );
 }
+/** Joining shares computers and names, so it needs a person's consent. */
+function Invitation({
+  offer: { name, role, inviter },
+  accept,
+  decline,
+}: {
+  offer: Offer;
+  accept: () => Promise<void>;
+  decline: () => void;
+}) {
+  const [busy, start] = useState(false);
+  const title = useRef<HTMLHeadingElement>(null);
+  // Announces the question. No button has focus, so a stray Enter cannot join.
+  useEffect(() => title.current?.focus(), []);
+  const editor = role === "Editor";
+  return (
+    <main className="login">
+      <section aria-labelledby="invitation">
+        <Logo />
+        <h1 id="invitation" ref={title} tabIndex={-1}>
+          Join “<bdi>{name}</bdi>”?
+        </h1>
+        <p>
+          <bdi>{inviter}</bdi> invites you as{" "}
+          {editor ? "an Editor" : "a Viewer"}. You can read
+          {editor ? " and change" : ""} this project.
+        </p>
+        <p role="note">
+          {editor
+            ? "Computers that you connect to KRAB, now or later, will build this project’s documents. Its sources are sent to them and the builds run on them. The owner sees the names of these computers."
+            : "Computers that you connect to KRAB will not build this project while you are a Viewer. If the owner makes you an Editor, they will: its sources are then sent to them and the builds run on them."}
+        </p>
+        <button
+          className="primary"
+          disabled={busy}
+          aria-busy={busy}
+          onClick={() => {
+            start(true);
+            void accept().finally(() => start(false));
+          }}
+        >
+          Join project
+        </button>
+        <button className="outline" disabled={busy} onClick={decline}>
+          Decline
+        </button>
+      </section>
+    </main>
+  );
+}
 export default function Home() {
   const [recovery] = useState(() => new Recovery());
   const navigation = useRef<ReturnType<typeof protectNavigation> | null>(null);
@@ -109,6 +176,7 @@ export default function Home() {
   const [session, set] = useState<Session>(),
     [id, select] = useState(""),
     [invite, setInvite] = useState(""),
+    [offer, consider] = useState<Offer>(),
     [error, fail] = useState("");
   const settings = useUI((s) => s.settings);
   const load = useCallback(async () => {
@@ -122,20 +190,25 @@ export default function Home() {
       data = await api("session");
       if (ticket !== request.current || recovery.draft) return;
     }
-    setInvite(key);
+    let found: Offer | undefined;
     if (data.me && key) {
       try {
-        const { id } = await api("accept", { key });
+        found = await api<Offer>("invitation", { key });
         if (ticket !== request.current || recovery.draft) return;
-        navigation.current?.replace("/?project=" + id);
-        data = await api("session");
+        if (found.member) {
+          navigation.current?.replace("/?project=" + found.id);
+          found = undefined;
+        }
       } catch (e) {
         if (ticket !== request.current || recovery.draft) return;
         notify(e);
-        navigation.current?.replace("/");
+        // Anything else may work after a reload.
+        if ((e as { status?: number }).status === 410)
+          navigation.current?.replace("/");
       }
     }
-    if (ticket !== request.current || recovery.draft) return;
+    setInvite(key);
+    consider(found);
     set(data);
     select(new URLSearchParams(location.search).get("project") || "");
   }, [recovery]);
@@ -162,6 +235,17 @@ export default function Home() {
     select(id);
     if (!id) load().catch(notify);
   }
+  async function join() {
+    try {
+      const { id } = await api("accept", { key: invite });
+      navigation.current?.replace("/?project=" + id);
+    } catch (e) {
+      notify(e);
+      if ((e as { status?: number }).status !== 410) return;
+      navigation.current?.replace("/");
+    }
+    await load().catch(notify);
+  }
   return (
     <>
       <Toast />
@@ -174,6 +258,16 @@ export default function Home() {
         )
       ) : !session.me ? (
         <SignIn session={session} invite={invite} />
+      ) : offer ? (
+        <Invitation
+          key={invite}
+          offer={offer}
+          accept={join}
+          decline={() => {
+            navigation.current?.replace("/");
+            load().catch(notify);
+          }}
+        />
       ) : (
         <>
           <Exit on={settings}>
@@ -189,7 +283,14 @@ export default function Home() {
               id={id}
               client={session}
               recovery={recovery}
-              back={() => open()}
+              back={(left) => {
+                if (left)
+                  set({
+                    ...session,
+                    projects: session.projects.filter((p) => p.id !== id),
+                  });
+                open();
+              }}
             />
           ) : (
             <Dashboard client={session} open={open} refresh={load} />
@@ -375,7 +476,9 @@ function Dashboard({
     [target, choose] = useState<Card>(),
     [template, pick] = useState("article"),
     [stars, star] = useState<string[]>([]),
-    [nav, toggle] = useState(false);
+    [nav, toggle] = useState(false),
+    [admin, administer] = useState(false);
+  const exporting = useUI((s) => s.exporting);
   const key = "stars-" + client.me.id;
   useEffect(() => {
     star(JSON.parse(localStorage.getItem(key) || "[]"));
@@ -420,6 +523,7 @@ function Dashboard({
     await api("projects/" + target!.id, a);
     await refresh();
   };
+  if (admin) return <Admin close={() => administer(false)} />;
   return (
     <main className="dash">
       <button
@@ -450,6 +554,16 @@ function Dashboard({
           );
         })}
         <div className="grow" />
+        {client.admin && (
+          <button onClick={() => administer(true)}>
+            <Gauge />
+            Administration
+          </button>
+        )}
+        <button onClick={() => dialog("computers")}>
+          <Monitor />
+          Computers
+        </button>
         <button onClick={() => dialog("guide")}>
           <BookOpen />
           Quick guide
@@ -573,10 +687,19 @@ function Dashboard({
                       <ArrowUpRight />
                       Open
                     </button>
-                    <a role="menuitem" href={"/api/export/" + p.id}>
+                    <button
+                      role="menuitem"
+                      aria-disabled={exporting.includes(p.id)}
+                      onClick={(e) => {
+                        // The menu closes and must not take the focus with it.
+                        const menu = e.currentTarget.closest(".dropdown")!;
+                        (menu.previousElementSibling as HTMLElement).focus();
+                        void exportProject(p.id);
+                      }}
+                    >
                       <Download />
-                      Export
-                    </a>
+                      {exporting.includes(p.id) ? "Exporting…" : "Export"}
+                    </button>
                     {p.members[0].id === client.me.id && (
                       <>
                         <button
@@ -659,6 +782,7 @@ function Dashboard({
             save={() => change({ op: "delete" })}
           />
         )}
+        {modal === "computers" && <Computers close={close} />}
         {modal === "guide" && (
           <Modal title="Quick guide" close={close}>
             <p>
@@ -667,8 +791,8 @@ function Dashboard({
             </p>
             <p>
               Use ⌘ or Ctrl with K to find projects, F to search a file, and
-              Enter to compile. Pair an opted-in worker from Workers in the
-              project toolbar for full TeX Live output.
+              Enter to compile. Connect a computer that runs KRAB Worker from
+              Computers for full TeX Live output.
             </p>
             <p>
               Save a version before major edits. Owners can restore a version

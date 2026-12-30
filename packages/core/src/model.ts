@@ -29,6 +29,15 @@ export type Card = {
   excerpt: string;
 };
 export type Invitation = { id: string; role: Role; expires: number };
+/** What someone sees before they decide about an invitation. */
+export type Offer = {
+  id: string;
+  name: string;
+  role: Role;
+  inviter: string;
+  /** They are in the project already, so there is nothing to decide. */
+  member: boolean;
+};
 export type Build = {
   id: string;
   project: string;
@@ -56,13 +65,20 @@ export type Project = Card & {
     name: string;
     status?: "Offline" | "Available" | "Busy" | "Paused" | "Unknown";
     engines?: string[];
+    // Whose account this computer belongs to. Absent if it was paired with the
+    // project alone.
+    member?: string;
   }[];
 };
+/** A computer that builds for every project its person may edit. */
+export type Device = Project["workers"][number] & { created: number };
 export type Client = {
   me: Person;
   projects: Card[];
   models: string[];
   providers: string[];
+  /** May open the administration page. The server checks again. */
+  admin?: boolean;
 };
 export type Peer = Person & {
   connection: string;
@@ -97,9 +113,12 @@ export const action = z.discriminatedUnion("op", [
   z.object({ op: z.literal("cancel"), id: z.uuid() }),
   z.object({ op: z.literal("pair"), name: title }),
   z.object({ op: z.literal("unpair"), id: z.uuid() }),
+  z.object({ op: z.literal("leave") }),
 ]);
 export type Action = z.infer<typeof action>;
 export function can(role: Role | undefined, op: Action["op"]) {
+  // A project always keeps its owner.
+  if (op === "leave") return !!role && role !== "Owner";
   if (!role || role === "Viewer") return false;
   return (
     role === "Owner" ||

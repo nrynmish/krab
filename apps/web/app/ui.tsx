@@ -51,6 +51,8 @@ export const useUI = create<{
   settings: boolean;
   font: number;
   wrap: boolean;
+  /** Projects whose export is on its way. */
+  exporting: string[];
 }>(() => ({
   message: "",
   tone: "info",
@@ -58,6 +60,7 @@ export const useUI = create<{
   settings: false,
   font: 14,
   wrap: true,
+  exporting: [],
 }));
 let timeout: ReturnType<typeof setTimeout>;
 export function notify(
@@ -67,6 +70,39 @@ export function notify(
   useUI.setState({ message: e instanceof Error ? e.message : String(e), tone });
   clearTimeout(timeout);
   timeout = setTimeout(() => useUI.setState({ message: "" }), 4200);
+}
+/** Download a project. A link would replace the page if the server refuses. */
+export async function exportProject(id: string) {
+  const running = () => useUI.getState().exporting;
+  if (running().includes(id)) return;
+  useUI.setState({ exporting: [...running(), id] });
+  notify("Preparing the export. The download starts when it is ready.");
+  try {
+    const res = await fetch("/api/export/" + id, { cache: "no-store" });
+    if (!res.ok) {
+      // A proxy may answer with a page of its own.
+      const { error } = await res.json().catch(() => ({}));
+      throw Error(error || "The export failed. Try again later.");
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "krab-project.json";
+    link.click();
+    // Some browsers read it only after the click.
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    notify("Project exported", "success");
+  } catch (e) {
+    // What fetch throws when it gets no answer, or only half of one.
+    const lost = e instanceof TypeError || e instanceof DOMException;
+    notify(
+      lost
+        ? Error("The export was interrupted. Check your connection and retry.")
+        : e,
+    );
+  } finally {
+    useUI.setState({ exporting: running().filter((x) => x !== id) });
+  }
 }
 // Stays mounted so that screen readers announce changes and the last message
 // can fade out.

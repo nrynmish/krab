@@ -89,6 +89,8 @@ export type Cause = keyof typeof causes;
 
 export type Job = Build & {
   inputs: Input[];
+  // Who asked for the build. Absent in older ones.
+  user?: string;
   until?: number;
   lease?: string;
   // The worker's session that claimed the job. Set and cleared with the lease.
@@ -105,6 +107,7 @@ export function enqueue(
   revision: number,
   engine: Engine,
   inputs: Input[],
+  user?: string,
 ): Job {
   checkInputs(inputs);
   // Keep the v1 manifest stable when lengths are backfilled.
@@ -117,6 +120,7 @@ export function enqueue(
     hash,
     engine,
     inputs,
+    user,
     status: "queued",
     log: "",
     attempts: 0,
@@ -244,6 +248,7 @@ export function preview(builds: Build[], revision: number) {
 }
 export function publicBuild({
   inputs,
+  user,
   until,
   lease,
   session,

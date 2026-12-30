@@ -360,16 +360,47 @@ describe("sign-in", () => {
         role: "Editor",
       }) as string;
     });
-    const joined = await browser().signIn("google", "55555555", key);
-    expect(joined.headers.location).toMatch(/^\/\?project=/);
+    // Signing in creates the account but does not join. The page asks first,
+    // and reads the key from a fragment, which no server sees.
+    const guest = browser();
+    const entered = await guest.signIn("google", "55555555", key);
+    expect(entered.statusCode).toBe(302);
+    expect(entered.headers.location).toBe("/#invite=" + key);
+    expect(guest.jar.has("invite")).toBe(false);
+    const { projects, me } = (await guest.go("GET", "/api/session")).json();
+    expect(me).toBeTruthy();
+    expect(projects).toEqual([]);
+    expect(db.read().projects[0].members).toHaveLength(1);
     expect(reports()).toEqual([]);
 
+    // Someone with an account signs in with it all the same, and is told there.
+    const known = await browser().signIn("github", "12345678", key);
+    expect(known.headers.location).toBe("/#invite=" + key);
+    expect(db.read().projects[0].invitations).toHaveLength(1);
+
+    // It created one account, so it cannot create another.
     const late = await browser().signIn("google", "55555556", key);
     expect(late.statusCode).toBe(410);
     expect(reports()).toMatchObject([
       { category: "rejected", provider: "google", code: "invitation_invalid" },
     ]);
+    expect(db.read().people).toHaveLength(3);
+    const accept = () => guest.go("POST", "/api/accept", undefined, { key });
+    for (let n = 0; n < 2; n++) expect((await accept()).statusCode).toBe(200);
+    expect(db.read().projects[0].members).toHaveLength(2);
     safe();
+  });
+
+  it("sends nobody elsewhere because of a forged invitation cookie", async () => {
+    const { browser } = await setup();
+    const { go, jar, back, start } = browser();
+    account = "12345678";
+    await start("github");
+    jar.set("invite", encodeURIComponent("x\r\nset-cookie: a=b"));
+    await back("github");
+    const response = await go("GET", "/api/finish");
+    expect(response.headers.location).toBe("/");
+    expect(jar.has("a")).toBe(false);
   });
 
   it.each(["github", "google"])(

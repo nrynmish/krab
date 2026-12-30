@@ -35,6 +35,30 @@ Reliability increment — an HTTP upgrade over Node duplex streams exercises rea
 - `scripts/worker-e2e.ts` gained a job handed back late and a coordinator killed after accepting a result. All eleven scenarios passed locally.
 - Open: objects from interrupted or refused results stay in storage. They are shared by content, so removing them needs a collector with a grace period. A clock that jumps forward expires leases and uses attempts. The checks of Milestone 3 with a real window and network are still pending.
 
+## Production infrastructure: R2 limits and desktop worker
+
+This milestone is not complete. Nothing here has run on the hosted site yet.
+
+Built and tested locally:
+
+- Every R2 operation is counted in PostgreSQL before it is sent, for the person who caused it, and refused at the hard limits. See [storage](storage.md). The first migration creates the tables.
+- Alerts at each of the six thresholds, once a month each. Daily comparison with the bucket and, if configured, with Cloudflare's own figures. Unused objects are deleted after seven days.
+- Cleanup deletes only for the deployment that owns the bucket, and asks a founder before it deletes unusually much. Before, a copy of the database or a lost workspace row could empty the bucket after a week.
+- Opening an invitation asks before joining, and members can leave a project.
+- The desktop app keeps its pairing unless the server says that it was revoked. Before, one 401 during a deployment deleted it.
+- An administration page for founders.
+- Computers are paired with an account, using a code that works once. The desktop app keeps its credential across restarts. The sandbox is unchanged.
+- An editor that was open kept a coordinator from stopping cleanly, so every deployment ran into the limit of 15 seconds. Fixed.
+- `scripts/production-e2e.ts` runs the coordinator in production mode with PostgreSQL, an S3 server that checks signatures and counts what R2 would bill, a TLS proxy, Chromium, the real worker and Docker. A document typed in the browser came back as a PDF with its log, and the count matched the bill. It also covers a failed build, restarts, pause, disconnecting and pairing again.
+- A Debian package was built and inspected. A build before the last was started from its extracted files. The package is older than the change of the pairing above and has to be built again.
+
+Not verified:
+
+- The hosted site: pairing, compilation and sign-in there, and Render's proxy.
+- Real R2 (also its conditional requests, on which the ownership of a bucket relies), Neon, Resend and Cloudflare Analytics. The S3 server is KRAB's own, written from the documentation.
+- The desktop workflow in GitHub Actions, AppImage and Windows packages, an installed package, and clicks in the real window. macOS has no package.
+- The checks of Milestone 3 with a real window and network.
+
 ## Release gates still open
 
 - The original offline validation used cached dependency substitutes. Milestone 1 used the installed pnpm packages with the generated lockfile. The full desktop crate remains unverified. The Cargo cache lacks reqwest and this environment cannot resolve the crates.io index. Build and test the desktop crate with its real dependencies and review its generated lockfile.

@@ -3,7 +3,8 @@ import type { Objects, Store } from "./storage";
 import type { Workspace } from "./documents";
 import { close, digest } from "./queue";
 
-function keys(data: Workspace) {
+/** Objects that projects and their history refer to. */
+export function keys(data: Workspace) {
   const keys = new Set<string>();
   for (const p of data.projects) {
     for (const f of [...p.files, ...p.versions.flatMap((v) => v.files)])
@@ -19,8 +20,14 @@ export async function backup(db: Store, objects: Objects, folder: string) {
   const data = structuredClone(db.read());
   data.sessions = [];
   delete data.writer;
+  delete data.devices;
+  delete data.codes;
+  delete data.revoked;
+  // A restored copy is another workspace.
+  delete data.id;
   for (const p of data.projects) {
     p.invitations = [];
+    delete p.joined;
     p.workers = [];
     for (const j of p.jobs) {
       if (j.status === "running" || j.status === "queued") {
@@ -52,6 +59,8 @@ export async function restore(db: Store, objects: Objects, folder: string) {
   if (
     version !== 1 ||
     data.sessions.length ||
+    data.devices?.length ||
+    data.codes?.length ||
     data.projects.some((p) => p.workers.length || p.invitations.length)
   )
     throw Error("Unsupported archive");

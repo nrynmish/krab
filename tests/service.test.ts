@@ -74,7 +74,9 @@ it("requires invitations, filters private responses and enforces role changes", 
   expect((await accept(first)).statusCode).toBe(410);
   const second = await invite();
   expect((await accept(second)).statusCode).toBe(200);
-  expect((await accept(second)).statusCode).toBe(410);
+  // Repeating it is harmless while the person is a member. See
+  // invitation.test.ts.
+  expect((await accept(second)).statusCode).toBe(200);
   expect(
     (await change({ op: "compile", engine: "xelatex" }, other.key)).statusCode,
   ).toBe(403);

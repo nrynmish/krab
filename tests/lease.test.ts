@@ -92,7 +92,7 @@ it("does not tell anyone else, or anything about a lease that ended otherwise", 
   expect((await send(guess, "two")).code).toBe(409);
   expect((await send(second.beat, "two")).body).toEqual(done);
   await act({ op: "unpair", id: "two" });
-  expect((await send(second.beat, "two")).code).toBe(401);
+  expect((await send(second.beat, "two")).code).toBe(410);
   expect(job().status).toBe("ready");
 });
 
@@ -156,7 +156,7 @@ it("accepts nothing from a worker that is revoked while its PDF is stored", asyn
     return digest(bytes);
   });
   const { finish } = await claim();
-  expect((await send(finish)).code).toBe(401);
+  expect((await send(finish)).code).toBe(410);
   expect(job()).toMatchObject({ status: "queued" });
   expect(job().artifact).toBeUndefined();
 });

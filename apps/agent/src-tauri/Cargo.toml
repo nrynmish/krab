@@ -1,6 +1,7 @@
 [package]
 name = "krab-agent"
 version = "0.1.0"
+description = "Builds LaTeX documents for KRAB projects"
 edition = "2021"
 
 [build-dependencies]

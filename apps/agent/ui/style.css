@@ -27,6 +27,9 @@ button {
   padding: 10px 14px;
   border: 1px solid #8886;
   border-radius: 8px;
+  /* WebKitGTK keeps light buttons in a dark window. */
+  background: transparent;
+  color: inherit;
   margin: 6px 4px 6px 0;
 }
 input {

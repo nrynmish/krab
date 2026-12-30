@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { sql } from "drizzle-orm";
-import { createRequire } from "node:module";
 import type { Workspace } from "./documents";
 import { digest } from "./queue";
 
@@ -203,6 +202,10 @@ export async function store(db: Backend) {
         const draft = structuredClone(data);
         const result = fn(draft);
         const writer = (draft.writer = randomUUID());
+        // Not when loading, which must not stop the coordinator that this one
+        // is about to replace. An empty workspace that replaced a lost one gets
+        // another ID, so cleanup does not take it for the original.
+        draft.id ??= randomUUID();
         let saved = false;
         unresolved.add(writer);
         try {
@@ -222,8 +225,11 @@ export async function store(db: Backend) {
 }
 export type Store = Awaited<ReturnType<typeof store>>;
 export interface Objects {
-  put(bytes: Buffer): Promise<string>;
-  get(key: string): Promise<Buffer>;
+  /** `person` is who uses the storage. Without one it is maintenance. */
+  put(bytes: Buffer, person?: string): Promise<string>;
+  get(key: string, person?: string): Promise<Buffer>;
+  /** Fail as this operation would because of a limit, without starting it. */
+  check?(operation: "put" | "get"): Promise<void>;
 }
 export function local(dir: string): Objects {
   mkdirSync(dir, { recursive: true });
@@ -239,44 +245,5 @@ export function local(dir: string): Objects {
     async get(key) {
       return readFileSync(dir + "/" + key);
     },
-  };
-}
-export function r2(
-  host: string,
-  bucket: string,
-  accessKeyId: string,
-  secretAccessKey: string,
-): Objects {
-  const aws = createRequire(import.meta.url)("aws4");
-  async function request(key: string, bytes?: Buffer) {
-    const path = "/" + bucket + "/" + key;
-    const { method, headers } = aws.sign(
-      {
-        host,
-        path,
-        service: "s3",
-        region: "auto",
-        method: bytes ? "PUT" : "GET",
-        body: bytes,
-      },
-      { accessKeyId, secretAccessKey },
-    );
-    const response = await fetch("https://" + host + path, {
-      method,
-      headers,
-      body: bytes ? new Uint8Array(bytes) : undefined,
-      redirect: "error",
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!response.ok) throw Error("Object transfer failed");
-    return Buffer.from(await response.arrayBuffer());
-  }
-  return {
-    async put(bytes) {
-      const key = digest(bytes);
-      await request(key, bytes);
-      return key;
-    },
-    get: (key) => request(key),
   };
 }

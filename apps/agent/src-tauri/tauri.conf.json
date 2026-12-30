@@ -1,5 +1,7 @@
 {
+  "$schema": "https://schema.tauri.app/config/2",
   "productName": "KRAB Worker",
+  "mainBinaryName": "krab-worker",
   "version": "0.1.0",
   "identifier": "org.krab.worker",
   "build": { "frontendDist": "../ui" },
@@ -9,7 +11,7 @@
       {
         "title": "KRAB Worker",
         "width": 460,
-        "height": 570,
+        "height": 640,
         "resizable": false
       }
     ],
@@ -17,5 +19,29 @@
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'"
     }
   },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage", "nsis"],
+    "publisher": "KRAB",
+    "category": "Utility",
+    "shortDescription": "Builds LaTeX documents for KRAB projects",
+    "longDescription": "Lets this computer build PDFs for your KRAB projects while the window is open. Documents are compiled in Docker containers without network access. Docker is required.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "section": "tex",
+        "depends": ["libc6 (>= 2.35)"],
+        "recommends": ["docker.io | docker-ce"]
+      }
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    }
+  }
 }

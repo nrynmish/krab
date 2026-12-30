@@ -528,6 +528,15 @@ input[type="checkbox"] {
 .login .logo {
   margin-bottom: 30px;
 }
+/* A project may have a long name without spaces. */
+.dialog p,
+.login :is(h1, p) {
+  overflow-wrap: anywhere;
+}
+/* Focused only so that it is read aloud. */
+.login h1 {
+  outline: none;
+}
 .dash {
   display: flex;
   min-height: 100dvh;
@@ -1816,4 +1825,93 @@ ins {
     transition-duration: 0.01ms !important;
     transition-delay: 0s !important;
   }
+}
+.admin {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 24px 22px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 30px;
+  line-height: 1.6;
+}
+.admin header {
+  padding-inline: 0;
+}
+.admin h1 {
+  font-size: 22px;
+}
+.admin section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.admin .row {
+  flex-wrap: wrap;
+}
+.admin .scroll {
+  overflow-x: auto;
+}
+.admin table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.admin :is(th, td) {
+  text-align: left;
+  padding: 8px 14px 8px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.admin th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.admin td button {
+  margin: -6px -9px;
+}
+.meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+}
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.meter strong {
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
+.meter progress {
+  --level: var(--good);
+  appearance: none;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--tray);
+}
+/* Browsers ignore a rule that lists a pseudo-element they do not know. */
+.meter progress::-webkit-progress-bar {
+  background: var(--tray);
+}
+.meter progress::-webkit-progress-value {
+  background: var(--level);
+}
+.meter progress::-moz-progress-bar {
+  background: var(--level);
+}
+.meter[data-level="warning"] progress {
+  --level: var(--warn);
+}
+.meter[data-level="hard"] progress {
+  --level: var(--bad);
 }

@@ -22,6 +22,11 @@ fn status(status: u16) -> Act {
     Act::Reply(status, json!({}))
 }
 
+fn revoked() -> Act {
+    let (status, body) = gone();
+    Act::Reply(status, body)
+}
+
 fn offer() -> Act {
     let (status, body) = job("YQ==");
     Act::Reply(status, body)
@@ -143,7 +148,7 @@ fn heartbeats_that_keep_failing_stop_the_build_before_the_lease_ends() {
 #[test]
 fn a_heartbeat_answered_after_the_lease_ended_does_not_revive_it() {
     let setup = Setup::timed("exec sleep 30", |t| t.window = ms(500));
-    let (server, beat, answer) = held(200, setup.dir.clone());
+    let (server, beat, answer) = held(idle(), setup.dir.clone());
     let session = setup.worker.enable(&server.pair).unwrap();
     let build = setup.background(session);
     beat.recv().unwrap();
@@ -160,10 +165,12 @@ fn definite_heartbeat_refusals_are_not_repeated() {
     let failed = |reason: &str| Outcome::CoordinatorFailure(format!("{reason}. Build stopped."));
     let (rejected, invalid) = (
         failed("Request rejected (HTTP 400)"),
-        failed("Invalid coordinator response"),
+        failed("The server does not answer like KRAB"),
     );
-    let acts: [(fn() -> Act, Outcome); 5] = [
-        (|| status(401), Outcome::PairingRevoked),
+    let gone = failed("The server does not answer like KRAB (HTTP 410)");
+    let acts: [(fn() -> Act, Outcome); 6] = [
+        (revoked, Outcome::PairingRevoked),
+        (|| status(410), gone),
         (|| status(403), denied),
         (|| status(409), Outcome::LeaseLost),
         (|| status(400), rejected),
@@ -405,14 +412,16 @@ fn uploading(
 #[test]
 fn an_upload_stops_when_its_right_to_finish_ends() {
     let silent = "Coordinator not responding (HTTP 503). Build stopped.";
-    let cases: [(fn() -> Act, Outcome); 4] = [
-        (|| status(401), Outcome::PairingRevoked),
+    let unknown = "The server does not recognize this computer right now. Build stopped.";
+    let cases: [(fn() -> Act, Outcome); 5] = [
+        (revoked, Outcome::PairingRevoked),
+        (|| status(401), Outcome::CoordinatorFailure(unknown.into())),
         (|| status(403), Outcome::AccessDenied),
         (|| status(409), Outcome::LeaseLost),
         (|| status(503), Outcome::CoordinatorFailure(silent.into())),
     ];
     let check = |road, beat: fn() -> Act, outcome: &Outcome| {
-        // Only the last case waits for the lease to run out.
+        // Only the failures that may pass wait for the lease to run out.
         let expires = matches!(outcome, Outcome::CoordinatorFailure(_));
         let window = ms(if expires { 1500 } else { 10_000 });
         let setup = Setup::timed(PRINTS, |t| t.window = window).with_pdf(10 * LARGE);
@@ -692,6 +701,157 @@ fn a_refused_poll_ends_only_what_it_concerns() {
     assert_eq!(server.ops(), ["poll"]);
 }
 
+#[test]
+fn a_build_survives_a_coordinator_that_does_not_know_the_worker_for_a_moment() {
+    // Another version answers the first heartbeats, and the first result.
+    let setup = Setup::new(WAITS).with_pdf(0);
+    let (dir, beats, results) = (setup.dir.clone(), counter(), counter());
+    let server = Coordinator::faulty(clear, move |request| match request["op"].as_str() {
+        Some("beat") if running(&dir) => match beats() {
+            0..=2 => status(401),
+            _ => {
+                fs::write(dir.join("go"), "").unwrap();
+                ok()
+            }
+        },
+        Some("finish") if results() == 0 => status(401),
+        _ => plain(request),
+    });
+    let session = setup.worker.enable(&server.pair).unwrap();
+    assert_eq!(setup.tick(session), Step::Ended(Outcome::Completed));
+    assert_eq!(server.results(), ["poll", "finish", "finish"]);
+    assert_eq!(setup.lines("builds"), 1);
+    assert!(setup.logged("heartbeat recovered after 3 failures"));
+}
+
+#[test]
+fn a_build_ends_with_its_lease_when_the_coordinator_no_longer_knows_the_worker() {
+    let setup = Setup::timed("exec sleep 30", |t| t.window = ms(800));
+    let server = Coordinator::new(failing("beat", 401, setup.dir.clone()));
+    let session = setup.worker.enable(&server.pair).unwrap();
+    let start = Instant::now();
+    let reason = failure(setup.tick(session));
+    assert!(
+        reason.contains("does not recognize this computer"),
+        "{reason}"
+    );
+    assert!(start.elapsed() < ms(1300), "{:?}", start.elapsed());
+    assert_eq!(server.count("finish"), 0);
+    eventually("removal", || setup.lines("removed") == 1);
+}
+
+/// Tick like the interface until the session ends by itself. Returns how, and
+/// when each request arrived since the first one.
+fn until_over(
+    setup: &Setup,
+    session: u64,
+    arrivals: &Mutex<Vec<Instant>>,
+) -> (Outcome, Vec<Duration>) {
+    let start = Instant::now();
+    let outcome = loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "it never ends");
+        match setup.tick(session) {
+            Step::Ended(Outcome::CoordinatorFailure(reason)) => {
+                assert!(reason.ends_with(". Trying again soon."), "{reason}");
+                thread::sleep(ms(5));
+            }
+            Step::Ended(outcome) => break outcome,
+            other => panic!("{other:?}"),
+        }
+    };
+    let arrivals = lock(arrivals);
+    (
+        outcome,
+        arrivals.iter().map(|at| *at - arrivals[0]).collect(),
+    )
+}
+
+#[test]
+fn a_worker_that_is_not_recognized_asks_less_and_less_and_then_stops() {
+    let cases: [(fn() -> Act, Outcome, &str); 5] = [
+        (|| status(401), Outcome::Unrecognized, "unrecognized"),
+        (|| status(404), Outcome::Incompatible, "incompatible"),
+        (|| status(302), Outcome::Incompatible, "incompatible"),
+        (|| status(410), Outcome::Incompatible, "incompatible"),
+        (|| Act::Raw("<html>"), Outcome::Incompatible, "incompatible"),
+    ];
+    for (act, outcome, state) in cases {
+        let arrivals = Arc::new(Mutex::new(Vec::new()));
+        let seen = arrivals.clone();
+        let server = Coordinator::faulty(clear, move |request| {
+            if request["op"] == "poll" {
+                lock(&seen).push(Instant::now());
+            }
+            act()
+        });
+        let setup = Setup::new("exit 1");
+        let session = setup.worker.enable(&server.pair).unwrap();
+        let (ended, times) = until_over(&setup, session, &arrivals);
+        assert_eq!(ended, outcome);
+        // Pauses of 100, 200, 400 and 400 ms, give or take a quarter, reach the
+        // limit of one second with the fifth or sixth request.
+        assert!((4..=6).contains(&times.len()), "{times:?}");
+        assert!(
+            times[1] >= ms(75) && times[2] - times[1] >= ms(150),
+            "{times:?}"
+        );
+        assert!(times[3] - times[2] >= ms(300), "{times:?}");
+        assert!(*times.last().unwrap() >= ms(1000), "{times:?}");
+        let report = Step::Ended(ended).report();
+        assert_eq!(report["state"], state);
+        let message = report["message"].as_str().unwrap();
+        assert!(message.contains("The pairing is kept"), "{message}");
+        // Nothing is asked any more until the user resumes.
+        let asked = server.count("poll");
+        for _ in 0..3 {
+            thread::sleep(ms(50));
+            assert_eq!(setup.tick(session), Step::Ended(Outcome::Stopped));
+        }
+        assert_eq!(server.count("poll"), asked);
+        let session = setup.worker.enable(&server.pair).unwrap();
+        failure(setup.tick(session));
+        assert_eq!(server.count("poll"), asked + 1);
+    }
+}
+
+#[test]
+fn the_production_limits_ask_an_unknown_coordinator_a_dozen_times_at_most() {
+    let timing = Timing::default();
+    let (limit, least) = timing.patience;
+    for random in [0.0, 0.5, 1.0] {
+        let (mut waited, mut requests) = (Duration::ZERO, 1);
+        while waited < limit || requests < least {
+            waited += backoff(timing.poll, requests, random);
+            requests += 1;
+        }
+        assert!((7..=12).contains(&requests), "{requests}");
+        // Longer than a deployment, and not much longer than the limit.
+        assert!(waited >= Duration::from_secs(300) && waited <= Duration::from_secs(375));
+    }
+}
+
+#[test]
+fn an_outage_alone_never_ends_the_session() {
+    // One refusal, then nothing but failures of the network for longer than the
+    // patience, then a refusal again: that is no reason to give up.
+    let requests = counter();
+    let server = Coordinator::faulty(clear, move |_| match requests() {
+        0 | 8 => status(401),
+        9.. => ok(),
+        _ => status(503),
+    });
+    let setup = Setup::timed("exit 1", |t| {
+        t.poll = (ms(20), ms(40));
+        t.patience = (ms(100), 3);
+    });
+    let session = setup.worker.enable(&server.pair).unwrap();
+    eventually("recovery", || match setup.tick(session) {
+        Step::Available => true,
+        step => failure(step).is_empty(),
+    });
+    assert!(server.ops().len() >= 10);
+}
+
 /// A coordinator whose job stops arriving after the first file name.
 fn trickling() -> (Coordinator, mpsc::Sender<()>) {
     let (resume, signal) = mpsc::channel();
@@ -823,9 +983,16 @@ fn a_lease_counts_from_the_poll_and_not_from_its_response() {
 /// A worker for `scripts/worker-e2e.ts`: the production limits, real Docker and
 /// whichever coordinator the pairing code names. It polls like the interface
 /// does, prints every step and pauses when its input closes.
+///
+/// With KRAB_E2E_STAY=1 it goes on after a build and does what the buttons do,
+/// one command on each line of its input: `connect CODE`, `pause`, `resume` and
+/// `disconnect`. It keeps the pairing in the folder KRAB_E2E_DIR.
 #[test]
 #[ignore = "run by scripts/worker-e2e.ts"]
 fn drives_a_real_worker() {
+    if std::env::var("KRAB_E2E_STAY").is_ok_and(|value| value == "1") {
+        return stays();
+    }
     let pair = std::env::var("KRAB_E2E_PAIR").expect("KRAB_E2E_PAIR");
     let worker = Arc::new(Worker {
         machine: crate::isolation::integration::cool(),
@@ -846,6 +1013,8 @@ fn drives_a_real_worker() {
             "compilation-failed",
             "stopped",
             "revoked",
+            "unrecognized",
+            "incompatible",
             "denied",
         ]
         .contains(&state)
@@ -854,5 +1023,81 @@ fn drives_a_real_worker() {
         }
         thread::sleep(ms(5000));
     }
+    eventually("containers are removed", || worker.machine.idle());
+}
+
+fn stays() {
+    let folder = std::env::var("KRAB_E2E_DIR").expect("KRAB_E2E_DIR");
+    let worker = Arc::new(Worker {
+        machine: crate::isolation::integration::cool(),
+        ..Worker::default()
+    });
+    let agent = Arc::new(Agent::new(
+        worker.clone(),
+        Path::new(&folder).join("pairing.json"),
+    ));
+    // The interface's loop, which runs until its session is over.
+    let session = Arc::new(AtomicU64::new(0));
+    let say = |step: Value| println!("\nSTEP {step}");
+    let enable = || match agent.enable() {
+        Err(message) => say(json!({"state":"error","message":message})),
+        Ok(id) => {
+            session.store(id, Ordering::SeqCst);
+            let (agent, session) = (agent.clone(), session.clone());
+            thread::spawn(move || {
+                while session.load(Ordering::SeqCst) == id {
+                    let step = agent.tick(id).report();
+                    println!("\nSTEP {step}");
+                    let state = step["state"].as_str().unwrap();
+                    if [
+                        "revoked",
+                        "unrecognized",
+                        "incompatible",
+                        "denied",
+                        "stopped",
+                    ]
+                    .contains(&state)
+                    {
+                        return;
+                    }
+                    thread::sleep(ms(5000));
+                }
+            });
+        }
+    };
+    let connect = |code: &str| match agent.connect(code) {
+        Err(message) => say(json!({"state":"error","message":message})),
+        Ok(pairing) => {
+            say(json!({"state":"paired","host":pairing["host"],"name":pairing["name"]}));
+            enable();
+        }
+    };
+    let pause = || worker.pause(session.swap(0, Ordering::SeqCst));
+    if !agent.paired()["host"].is_null() {
+        enable();
+    } else if let Ok(pair) = std::env::var("KRAB_E2E_PAIR") {
+        connect(&pair);
+    }
+    for line in std::io::stdin().lines() {
+        let line = line.unwrap();
+        match line.split_once(' ').unwrap_or((&line, "")) {
+            ("connect", code) => connect(code),
+            ("resume", _) => enable(),
+            ("pause", _) => {
+                pause();
+                say(json!({"state":"paused"}));
+            }
+            ("disconnect", _) => {
+                session.store(0, Ordering::SeqCst);
+                let (Ok(message) | Err(message)) = agent.disconnect();
+                say(json!({"state":"disconnected","message":message}));
+            }
+            _ => panic!("unknown command"),
+        }
+    }
+    pause();
+    eventually("the build has ended", || {
+        !worker.busy.load(Ordering::SeqCst)
+    });
     eventually("containers are removed", || worker.machine.idle());
 }

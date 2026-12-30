@@ -23,6 +23,10 @@ it("protects ownership and rejects unsafe paths", () => {
   expect(can("Viewer", "compile")).toBe(false);
   expect(can("Editor", "restore")).toBe(false);
   expect(can("Owner", "invite")).toBe(true);
+  expect(can("Owner", "leave")).toBe(false);
+  expect(can("Editor", "leave")).toBe(true);
+  expect(can("Viewer", "leave")).toBe(true);
+  expect(can(undefined, "leave")).toBe(false);
 });
 it("records when a build ran, only for attempts that reported", () => {
   const job = enqueue("p", 2, "lualatex", [{ path: "main.tex", text: "test" }]);

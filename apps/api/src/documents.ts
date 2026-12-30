@@ -10,6 +10,7 @@ import {
   type Action,
   type FileInfo,
   type Invitation,
+  type Offer,
   type Person,
   type Role,
   type Project,
@@ -22,6 +23,7 @@ import {
   release,
   type Job,
 } from "./queue";
+import { retire } from "./revocations";
 export const token = () => randomBytes(32).toString("base64url");
 type Entry = FileInfo & {
   base?: string;
@@ -36,7 +38,11 @@ export type RecordProject = {
   revision: number;
   files: Entry[];
   members: { id: string; role: Role }[];
-  invitations: (Invitation & { key: string })[];
+  // `for` is who created their account with it. Nobody else may accept it then.
+  invitations: (Invitation & { key: string; for?: string })[];
+  // Accepted invitations until they expire, so that repeating a request whose
+  // answer was lost is harmless. Older coordinators ignore them.
+  joined?: { key: string; user: string; expires: number }[];
   versions: {
     id: string;
     name: string;
@@ -51,6 +57,21 @@ export type Workspace = {
   people: (Person & { subject: string })[];
   sessions: { key: string; id: string; expires: number }[];
   projects: RecordProject[];
+  // Computers that belong to a person, and open codes to pair one. Only digests
+  // of keys and codes are stored. Absent in older data and in archives.
+  devices?: {
+    id: string;
+    user: string;
+    key: string;
+    name: string;
+    created: number;
+  }[];
+  codes?: { key: string; user: string; expires: number }[];
+  // Digests of worker keys that were revoked on purpose, see revocations.ts.
+  revoked?: { key: string; at: number }[];
+  // Tells this workspace from another or a new, empty one. Set by the store
+  // with the first save.
+  id?: string;
   // Identifies the write that saved this state. Set by the store.
   writer?: string;
 };
@@ -193,6 +214,18 @@ export function access(s: Workspace, user: string, id: string) {
   requireThat(p && role, 404, "Project unavailable");
   return { p, role };
 }
+export function permit(role: Role, op: Action["op"]) {
+  requireThat(
+    can(role, op),
+    403,
+    op === "leave"
+      ? "The owner cannot leave a project. Delete it instead."
+      : "Insufficient permission",
+  );
+}
+/** Whether a person's computers may build for a project. */
+export const contributes = (p: RecordProject, user: string) =>
+  can(p.members.find((m) => m.id === user)?.role, "pair");
 export function card(s: Workspace, p: RecordProject) {
   const { id, name, updated, revision } = p;
   return {
@@ -210,6 +243,7 @@ export function card(s: Workspace, p: RecordProject) {
 }
 export function details(s: Workspace, user: string, id: string): Project {
   const { p, role } = access(s, user, id);
+  const devices = (s.devices ?? []).filter((d) => contributes(p, d.user));
   return {
     ...card(s, p),
     files: p.files.map(({ id, path, kind, text }) => ({
@@ -224,11 +258,14 @@ export function details(s: Workspace, user: string, id: string): Project {
       role === "Owner"
         ? p.invitations
             .filter((i) => i.expires > Date.now())
-            .map(({ key, ...i }) => i)
+            .map(({ id, role, expires }) => ({ id, role, expires }))
         : [],
-    workers: p.workers
+    workers: [
+      ...p.workers.map((w) => ({ ...w, member: undefined })),
+      ...devices.map((d) => ({ ...d, member: d.user })),
+    ]
       .filter((w) => w.user === user || role === "Owner")
-      .map(({ id, name }) => ({ id, name })),
+      .map(({ id, name, member }) => ({ id, name, member })),
   };
 }
 function checkpoint(p: RecordProject, name: string) {
@@ -281,9 +318,13 @@ export function change(
   sizes?: ReadonlyMap<string, number>,
 ) {
   const { p, role } = access(s, user, id);
-  requireThat(can(role, a.op), 403, "Insufficient permission");
+  permit(role, a.op);
   switch (a.op) {
     case "delete":
+      retire(
+        s,
+        p.workers.map((w) => w.key),
+      );
       s.projects = s.projects.filter((x) => x !== p);
       return;
     case "rename":
@@ -306,13 +347,16 @@ export function change(
     case "member": {
       const m = p.members.find((m) => m.id === a.id);
       requireThat(m && m.role !== "Owner");
-      if (a.role === "Remove") p.members = p.members.filter((x) => x !== m);
+      if (a.role === "Remove") dismiss(p, a.id);
       else m.role = a.role;
-      if (a.role !== "Editor")
-        for (const w of p.workers.filter((w) => w.user === a.id))
-          unpair(p, w.id);
+      if (!contributes(p, a.id)) disconnect(s, p, a.id);
       return;
     }
+    case "leave":
+      // Builds they asked for belong to the project and stay.
+      dismiss(p, user);
+      disconnect(s, p, user);
+      return;
     case "pair": {
       const key = token();
       p.workers.push({
@@ -324,7 +368,7 @@ export function change(
       return key;
     }
     case "unpair":
-      unpair(p, a.id);
+      unpair(s, p, a.id);
       return;
     case "compile":
       requireThat(
@@ -351,6 +395,7 @@ export function change(
               object,
               sizeBytes,
             })),
+          user,
         ),
       );
       return;
@@ -430,20 +475,72 @@ export function change(
   validate(p.files);
   touch(p);
 }
-function unpair(p: RecordProject, id: string) {
+/** End the lease of a worker that may no longer build for this project. */
+export function withdraw(p: RecordProject, id: string) {
   for (const j of p.jobs) if (j.worker === id) release(j, "revoked");
-  p.workers = p.workers.filter((w) => w.id !== id);
 }
-export function accept(s: Workspace, user: string, key: string) {
+function unpair(s: Workspace, p: RecordProject, id: string) {
+  // Only its person can remove a device.
+  const worker = p.workers.find((w) => w.id === id);
+  if (!worker) return;
+  withdraw(p, id);
+  p.workers = p.workers.filter((w) => w !== worker);
+  retire(s, [worker.key]);
+}
+/** Stop a person's computers from building for this project. */
+function disconnect(s: Workspace, p: RecordProject, user: string) {
+  for (const w of p.workers.filter((w) => w.user === user)) unpair(s, p, w.id);
+  // Their own computers stay paired, but not for this project.
+  for (const d of s.devices ?? []) if (d.user === user) withdraw(p, d.id);
+}
+function dismiss(p: RecordProject, user: string) {
+  p.members = p.members.filter((m) => m.id !== user);
+  p.joined = p.joined?.filter((j) => j.user !== user);
+}
+/** The invitation of a key, unless someone else has used or reserved it. */
+function invited(s: Workspace, user: string | undefined, key: string) {
+  const hash = digest(key),
+    now = Date.now();
   for (const p of s.projects) {
-    const i = p.invitations.find(
-      (i) => i.key === digest(key) && i.expires > Date.now(),
+    const open = p.invitations.find(
+      (i) => i.key === hash && i.expires > now && (!i.for || i.for === user),
     );
-    if (!i) continue;
-    if (!p.members.some((m) => m.id === user))
-      p.members.push({ id: user, role: i.role });
-    p.invitations = p.invitations.filter((x) => x !== i);
-    return p.id;
+    if (open) return { p, open };
+    const used = p.joined?.some(
+      (j) => j.key === hash && j.user === user && j.expires > now,
+    );
+    // An older coordinator may have removed them without clearing the entry.
+    if (used && p.members.some((m) => m.id === user)) return { p };
   }
   requireThat(false, 410, "Invitation expired or revoked");
+}
+/** What an invitation offers. Looking at it changes nothing. */
+export function offer(s: Workspace, user: string, key: string): Offer {
+  const { p, open } = invited(s, user, key);
+  const role = p.members.find((m) => m.id === user)?.role;
+  // Only the owner can invite.
+  const owner = p.members.find((m) => m.role === "Owner");
+  return {
+    id: p.id,
+    name: p.name,
+    role: role ?? open!.role,
+    inviter: s.people.find((u) => u.id === owner?.id)?.name ?? "",
+    member: !!role,
+  };
+}
+/** Keep an invitation for the account that was created with it. */
+export function reserve(s: Workspace, user: string, key: string) {
+  invited(s, undefined, key).open!.for = user;
+}
+export function accept(s: Workspace, user: string, key: string) {
+  const { p, open } = invited(s, user, key);
+  if (!open) return p.id;
+  if (!p.members.some((m) => m.id === user))
+    p.members.push({ id: user, role: open.role });
+  p.invitations = p.invitations.filter((i) => i !== open);
+  p.joined = [
+    ...(p.joined ?? []).filter((j) => j.expires > Date.now()),
+    { key: open.key, user, expires: open.expires },
+  ];
+  return p.id;
 }
