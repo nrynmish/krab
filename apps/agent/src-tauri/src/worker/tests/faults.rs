@@ -787,6 +787,9 @@ fn a_worker_that_is_not_recognized_asks_less_and_less_and_then_stops() {
         let setup = Setup::new("exit 1");
         let session = setup.worker.enable(&server.pair).unwrap();
         let (ended, times) = until_over(&setup, session, &arrivals);
+        // The worker counts from the first refusal, which comes after the first
+        // request. The last request may arrive just before the limit.
+        let waited = lock(&arrivals)[0].elapsed();
         assert_eq!(ended, outcome);
         // Pauses of 100, 200, 400 and 400 ms, give or take a quarter, reach the
         // limit of one second with the fifth or sixth request.
@@ -796,7 +799,7 @@ fn a_worker_that_is_not_recognized_asks_less_and_less_and_then_stops() {
             "{times:?}"
         );
         assert!(times[3] - times[2] >= ms(300), "{times:?}");
-        assert!(*times.last().unwrap() >= ms(1000), "{times:?}");
+        assert!(waited >= ms(1000), "{waited:?} {times:?}");
         let report = Step::Ended(ended).report();
         assert_eq!(report["state"], state);
         let message = report["message"].as_str().unwrap();
